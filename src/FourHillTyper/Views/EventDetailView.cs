@@ -1,0 +1,439 @@
+using System.Text;
+using System.Text.Json;
+using FourHillTyper.Models;
+using FourHillTyper.Services;
+using static FourHillTyper.Views.HtmlHelpers;
+
+namespace FourHillTyper.Views;
+
+public static class EventDetailView
+{
+    public static string Render(
+        TournamentEvent ev,
+        IReadOnlyList<TournamentEvent> allEvents,
+        UserRecord? currentUser,
+        IReadOnlyList<AthleteRecord> allAthletes,
+        IReadOnlyList<PredictionEntry> currentUserPicks,
+        IReadOnlyList<PredictionEntry> allEventPredictions,
+        IReadOnlyList<UserRecord> allUsers,
+        IReadOnlyList<EventResultRow> officialResults,
+        DateTimeOffset nowUtc,
+        string? inlineNotice = null,
+        bool noticeIsError = false)
+    {
+        var locked = ev.IsLocked(nowUtc);
+        var multiplier = ev.EventType == EventType.Overall ? 10 : 1;
+
+        var statusBadge = ev.Status switch
+        {
+            EventStatus.Official => """<span class="badge badge-official">Official FIS Results</span>""",
+            EventStatus.Provisional => """<span class="badge badge-provisional">Provisional 4HT Standings</span>""",
+            EventStatus.Cancelled => """<span class="badge badge-locked">Cancelled</span>""",
+            _ when locked => """<span class="badge badge-locked">Locked · Awaiting Official FIS Results</span>""",
+            _ => $"""<span class="badge badge-open">Open · Locks {H(CentralEuropeanTime.FormatRelative(ev.StartsAtUtc, nowUtc))}</span>"""
+        };
+
+        var sb = new StringBuilder();
+
+        // Top Navigation strip across events
+        sb.Append("""
+            <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <a id="link-back-calendar"
+                 href="/"
+                 hx-get="/"
+                 hx-target="#main-view"
+                 hx-push-url="true"
+                 class="text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1">
+                ← Back to Tournament Calendar
+              </a>
+              <div class="flex items-center gap-1 overflow-x-auto pb-1">
+            """);
+
+        foreach (var item in allEvents)
+        {
+            var shortLabel = item.Id switch
+            {
+                "overall" => "Overall 10×",
+                "oberstdorf-quali" => "OBE Q",
+                "oberstdorf-comp" => "OBE",
+                "gapa-quali" => "GAP Q",
+                "gapa-comp" => "GAP",
+                "innsbruck-quali" => "INN Q",
+                "innsbruck-comp" => "INN",
+                "bischofshofen-quali" => "BIS Q",
+                "bischofshofen-comp" => "BIS",
+                _ => item.Venue
+            };
+            var active = item.Id == ev.Id;
+            sb.Append($"""
+                <a href="/events/{H(item.Id)}"
+                   hx-get="/events/{H(item.Id)}"
+                   hx-target="#main-view"
+                   hx-push-url="true"
+                   class="px-2.5 py-1 rounded-md font-mono text-[11px] font-semibold transition-colors {(active ? "bg-slate-900 text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100")}">
+                  {H(shortLabel)}
+                </a>
+                """);
+        }
+
+        sb.Append("""
+              </div>
+            </div>
+            """);
+
+        // Event Header Card
+        var scoringSubtitle = ev.EventType switch
+        {
+            EventType.Qualification => "Pick the Qualification Winner · 10 pts for 1st, 9 pts for 2nd, down to 1 pt for 10th place.",
+            EventType.Overall => "Pick the Overall Four Hills Top 10 before Oberstdorf Qualification · Single competition scoring ×10 (up to 630 pts).",
+            _ => "Pick the Competition Top 10 · Exact places 10/8/7, 5 (4–6), 3 (7–10) · Range set bonus +6 / +4 / +1 for guessing all jumpers of 1–3 / 4–6 / 7–10 · Max 63 pts."
+        };
+
+        sb.Append($"""
+            <div class="surface-card p-5 sm:p-6 mb-6">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div class="flex items-center gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  <span>{NationFlag(ev.Country)}</span>
+                  <span>{H(ev.Venue)}</span>
+                  <span>·</span>
+                  <span>{H(ev.HillName)}</span>
+                </div>
+                {statusBadge}
+              </div>
+              <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                <div>
+                  <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">{H(ev.Title)}</h1>
+                  <p class="text-sm text-slate-600 mt-1">{H(scoringSubtitle)}</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-3 shrink-0 text-xs">
+                  <div class="px-3 py-1.5 rounded-md bg-slate-50 border border-slate-200 font-mono text-slate-700">
+                    Lock: <span class="font-bold text-slate-900">{H(CentralEuropeanTime.FormatCet(ev.StartsAtUtc))}</span>
+                  </div>
+                  <a href="{H(ev.FisResultsUrl)}"
+                     target="_blank"
+                     rel="noopener"
+                     class="btn-secondary px-3 py-1.5 text-xs font-mono">
+                    FIS Race #{ev.FisRaceId} ↗
+                  </a>
+                </div>
+              </div>
+            </div>
+            """);
+
+        if (!string.IsNullOrWhiteSpace(inlineNotice))
+        {
+            var noticeStyle = noticeIsError
+                ? "bg-red-50 border-red-200 text-red-900"
+                : "bg-emerald-50 border-emerald-200 text-emerald-900";
+            sb.Append($"""
+                <div class="mb-6 px-4 py-3 rounded-lg border text-sm font-medium {noticeStyle}">
+                  {H(inlineNotice)}
+                </div>
+                """);
+        }
+
+        // Section A: User Prediction Builder (if open & logged in) OR Sign-in CTA OR Locked Pick Card
+        if (!locked && currentUser is not null)
+        {
+            sb.Append(RenderPickerSection(ev, allAthletes, currentUserPicks, multiplier));
+        }
+        else if (!locked && currentUser is null)
+        {
+            sb.Append("""
+                <div class="surface-card p-6 mb-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 class="text-base font-bold text-slate-900">Sign in to submit your prediction</h2>
+                    <p class="text-sm text-slate-600 mt-0.5">Predictions for this event are open until the scheduled FIS start time.</p>
+                  </div>
+                  <a id="btn-event-signin"
+                     href="/auth"
+                     hx-get="/auth"
+                     hx-target="#main-view"
+                     hx-push-url="true"
+                     class="btn-primary text-sm px-4 py-2 shrink-0">
+                    Sign in / Create Account →
+                  </a>
+                </div>
+                """);
+        }
+
+        // Section B: Official / Provisional FIS Results (when available)
+        if (officialResults.Count > 0)
+        {
+            sb.Append(RenderOfficialResultsTable(ev, officialResults));
+        }
+
+        // Section C: Public League Predictions & Live Scorecards
+        sb.Append(RenderPublicLeaguePicks(ev, allUsers, allEventPredictions, officialResults, currentUser));
+
+        return sb.ToString();
+    }
+
+    private static string RenderPickerSection(
+        TournamentEvent ev,
+        IReadOnlyList<AthleteRecord> athletes,
+        IReadOnlyList<PredictionEntry> userPicks,
+        int multiplier)
+    {
+        var dtoList = athletes
+            .Select(a => new PickerAthleteDto(a.CompetitorId, a.FullName, a.Nation, a.WorldCupRank, a.WorldCupPoints))
+            .ToList();
+        var athletesJson = JsonSerializer.Serialize(dtoList, AppJsonContext.Default.ListPickerAthleteDto)
+            .Replace("</", "<\\/", StringComparison.Ordinal);
+
+        var initialIdsCsv = string.Join(",", userPicks.OrderBy(p => p.Position).Select(p => p.CompetitorId));
+        var popularNations = new[] { "ALL", "AUT", "GER", "NOR", "SLO", "JPN", "POL", "SUI" };
+
+        var chipsHtml = string.Join("", popularNations.Select((nat, idx) =>
+            $"""<button type="button" data-nation-filter="{nat}" class="nation-chip {(idx == 0 ? "nation-chip-active" : "")}">{nat}</button>"""));
+
+        var heading = ev.EventType == EventType.Qualification
+            ? "Your Qualification Winner Choice"
+            : $"Your {H(ev.Title)} Ordering";
+
+        return $"""
+            <section aria-labelledby="heading-picker"
+                     class="surface-card p-5 sm:p-6 mb-8"
+                     data-typer-picker="1"
+                     data-max-picks="{ev.MaxPicks}"
+                     data-multiplier="{multiplier}">
+              <script type="application/json" data-athletes-json>{athletesJson}</script>
+
+              <form method="post"
+                    action="/events/{H(ev.Id)}/predict"
+                    hx-post="/events/{H(ev.Id)}/predict"
+                    hx-target="#main-view"
+                    hx-swap="innerHTML">
+                <input type="hidden" name="competitorIds" value="{H(initialIdsCsv)}" />
+
+                <div class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-slate-200">
+                  <div>
+                    <h2 id="heading-picker" class="text-base sm:text-lg font-bold text-slate-900">{heading}</h2>
+                    <p class="text-xs text-slate-500 mt-0.5">
+                      {(ev.MaxPicks == 1
+                        ? "Click a ski jumper on the right to select your qualification winner."
+                        : "Tap or drag jumpers to order slots 1–10. You can update your picks anytime before the deadline.")}
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-2.5">
+                    <span class="font-mono text-xs font-bold text-slate-600 px-2.5 py-1 rounded bg-slate-100" data-filled-count>
+                      {userPicks.Count} / {ev.MaxPicks}
+                    </span>
+                    <button id="btn-clear-picks" type="button" data-clear-picks class="btn-secondary text-xs px-3 py-2">
+                      Clear
+                    </button>
+                    <button id="btn-save-prediction" type="submit" data-submit-picks class="btn-primary text-xs px-4 py-2">
+                      Save Prediction
+                    </button>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <div class="lg:col-span-6">
+                    <div data-slots-container class="space-y-1.5"></div>
+                  </div>
+
+                  <div class="lg:col-span-6 flex flex-col border border-slate-200 rounded-lg bg-slate-50/50 overflow-hidden">
+                    <div class="p-3 bg-white border-b border-slate-200 space-y-2.5">
+                      <input id="input-athlete-search"
+                             type="search"
+                             data-athlete-search
+                             placeholder="Search ski jumper or nation (e.g. Prevc, Kraft, POL)..."
+                             class="form-input text-sm py-2" />
+                      <div class="flex flex-wrap items-center gap-1">
+                        {chipsHtml}
+                      </div>
+                    </div>
+                    <div data-roster-list class="max-h-[430px] overflow-y-auto divide-y divide-slate-100 bg-white"></div>
+                  </div>
+                </div>
+              </form>
+            </section>
+            """;
+    }
+
+    private static string RenderOfficialResultsTable(TournamentEvent ev, IReadOnlyList<EventResultRow> results)
+    {
+        var label = ev.Status == EventStatus.Provisional
+            ? "Provisional FIS Four Hills Standings (In Progress)"
+            : "Official FIS Top 15 Results";
+
+        var sb = new StringBuilder();
+        sb.Append($"""
+            <section aria-labelledby="heading-fis-results" class="surface-card overflow-hidden mb-8">
+              <div class="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+                <h2 id="heading-fis-results" class="text-sm font-bold tracking-tight">{H(label)}</h2>
+                <span class="font-mono text-xs text-slate-300">{results.Count} ranked athletes</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px bg-slate-200">
+            """);
+
+        foreach (var row in results.Take(15))
+        {
+            var badgeClass = row.Rank switch
+            {
+                1 => "slot-badge-gold",
+                2 => "slot-badge-silver",
+                3 => "slot-badge-bronze",
+                <= 10 => "slot-badge-default",
+                _ => "bg-slate-100 text-slate-500"
+            };
+
+            sb.Append($"""
+                <div class="bg-white px-4 py-2.5 flex items-center justify-between gap-2 text-sm">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="slot-badge {badgeClass}">{row.Rank}</span>
+                    <span class="nation-tag">{H(row.Nation)}</span>
+                    <span class="font-semibold text-slate-900 truncate">{H(row.AthleteName)}</span>
+                  </div>
+                  <span class="font-mono text-xs font-semibold text-sky-800 shrink-0">{H(row.PointsText)}</span>
+                </div>
+                """);
+        }
+
+        sb.Append("""
+              </div>
+            </section>
+            """);
+        return sb.ToString();
+    }
+
+    private static string RenderPublicLeaguePicks(
+        TournamentEvent ev,
+        IReadOnlyList<UserRecord> allUsers,
+        IReadOnlyList<PredictionEntry> allEventPredictions,
+        IReadOnlyList<EventResultRow> officialResults,
+        UserRecord? currentUser)
+    {
+        var picksByUser = allEventPredictions
+            .GroupBy(p => p.UserId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<PredictionEntry>)g.OrderBy(x => x.Position).ToList());
+
+        var usersWithPicks = allUsers
+            .Where(u => picksByUser.ContainsKey(u.Id))
+            .ToList();
+
+        var sb = new StringBuilder();
+        sb.Append($"""
+            <section aria-labelledby="heading-league-picks">
+              <div class="flex items-baseline justify-between mb-3">
+                <h2 id="heading-league-picks" class="text-sm font-bold uppercase tracking-wider text-slate-500">
+                  League Predictions ({usersWithPicks.Count})
+                </h2>
+                <span class="text-xs text-slate-500">All player picks are public</span>
+              </div>
+            """);
+
+        if (usersWithPicks.Count == 0)
+        {
+            sb.Append("""
+                <div class="surface-card p-8 text-center text-sm text-slate-500">
+                  No player has submitted a prediction for this event yet.
+                </div>
+                </section>
+                """);
+            return sb.ToString();
+        }
+
+        var hasResults = officialResults.Count > 0;
+        var rankMap = officialResults.ToDictionary(r => r.CompetitorId, r => r.Rank);
+
+        var scoredUsers = usersWithPicks
+            .Select(u => (
+                User: u,
+                Picks: picksByUser[u.Id],
+                Score: hasResults ? ScoringEngine.ScoreUserEvent(u, ev, picksByUser[u.Id], rankMap) : null))
+            .OrderByDescending(x => x.Score?.TotalPoints ?? -1)
+            .ThenByDescending(x => x.Score?.ExactHits ?? 0)
+            .ThenBy(x => x.User.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        sb.Append("""<div class="grid grid-cols-1 md:grid-cols-2 gap-4">""");
+
+        foreach (var item in scoredUsers)
+        {
+            var isMe = currentUser is not null && currentUser.Id == item.User.Id;
+            var lastUpdated = item.Picks.Max(p => p.UpdatedAtUtc);
+            var headerRight = item.Score is not null
+                ? $"""<span class="font-mono font-extrabold text-sm px-2.5 py-1 rounded bg-slate-900 text-white">{item.Score.TotalPoints} pts</span>"""
+                : $"""<span class="font-mono text-[11px] text-slate-400">{H(CentralEuropeanTime.FormatCet(lastUpdated))}</span>""";
+
+            sb.Append($"""
+                <div class="surface-card overflow-hidden {(isMe ? "ring-1 ring-sky-500" : "")}">
+                  <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="font-bold text-sm text-slate-900 truncate">{H(item.User.DisplayName)}</span>
+                      <span class="font-mono text-xs text-slate-400">@{H(item.User.Username)}</span>
+                      {(isMe ? """<span class="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-sky-100 text-sky-800">You</span>""" : "")}
+                    </div>
+                    {headerRight}
+                  </div>
+                  <div class="divide-y divide-slate-100">
+                """);
+
+            if (item.Score is not null)
+            {
+                foreach (var d in item.Score.Details)
+                {
+                    var ptsBadge = d.TotalPoints > 0
+                        ? (d.ExactPositionBonus > 0 || (ev.EventType == EventType.Qualification && d.ActualRank == 1)
+                            ? $"""<span class="font-mono text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">+{d.TotalPoints} (Exact #{d.ActualRank})</span>"""
+                            : $"""<span class="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-sky-100 text-sky-900">+{d.TotalPoints} (FIS #{d.ActualRank})</span>""")
+                        : d.InRange
+                            ? $"""<span class="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-sky-50 text-sky-800">0 · in range (FIS #{d.ActualRank})</span>"""
+                            : $"""<span class="font-mono text-xs text-slate-400">0 {(d.ActualRank.HasValue ? $"(FIS #{d.ActualRank})" : "")}</span>""";
+
+                    sb.Append($"""
+                        <div class="px-4 py-2 flex items-center justify-between gap-2 text-xs">
+                          <div class="flex items-center gap-2 min-w-0">
+                            <span class="font-mono font-bold text-slate-500 w-5">{d.PredictedPosition}.</span>
+                            <span class="nation-tag">{H(d.Nation)}</span>
+                            <span class="font-medium text-slate-800 truncate">{H(d.AthleteName)}</span>
+                          </div>
+                          <div class="shrink-0">{ptsBadge}</div>
+                        </div>
+                        """);
+                }
+
+                foreach (var rb in item.Score.RangeBonuses)
+                {
+                    var rbBadge = rb.Achieved
+                        ? $"""<span class="font-mono text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900">+{rb.Points} set bonus</span>"""
+                        : $"""<span class="font-mono text-xs text-slate-400">0 · {rb.InRangeCount}/{rb.SlotCount} in range</span>""";
+                    sb.Append($"""
+                        <div class="px-4 py-2 flex items-center justify-between gap-2 text-xs bg-slate-50/60">
+                          <span class="font-semibold text-slate-600">{H(rb.Label)} set</span>
+                          <div class="shrink-0">{rbBadge}</div>
+                        </div>
+                        """);
+                }
+            }
+            else
+            {
+                foreach (var p in item.Picks)
+                {
+                    sb.Append($"""
+                        <div class="px-4 py-2 flex items-center justify-between gap-2 text-xs">
+                          <div class="flex items-center gap-2 min-w-0">
+                            <span class="font-mono font-bold text-slate-500 w-5">{p.Position}.</span>
+                            <span class="nation-tag">{H(p.Nation)}</span>
+                            <span class="font-medium text-slate-800 truncate">{H(p.AthleteName)}</span>
+                          </div>
+                        </div>
+                        """);
+                }
+            }
+
+            sb.Append("""
+                  </div>
+                </div>
+                """);
+        }
+
+        sb.Append("""
+              </div>
+            </section>
+            """);
+        return sb.ToString();
+    }
+}

@@ -1,0 +1,309 @@
+using System.Text;
+using FourHillTyper.Models;
+using FourHillTyper.Services;
+using static FourHillTyper.Views.HtmlHelpers;
+
+namespace FourHillTyper.Views;
+
+public static class CalendarView
+{
+    public static string Render(
+        UserRecord? currentUser,
+        IReadOnlyList<TournamentEvent> events,
+        IReadOnlyDictionary<string, List<PredictionEntry>> currentUserPicksByEvent,
+        IReadOnlyDictionary<string, int> leaguePickCountsByEvent,
+        IReadOnlyDictionary<string, List<EventResultRow>> resultsByEvent,
+        DateTimeOffset nowUtc)
+    {
+        var nextUpcoming = events
+            .Where(e => !e.IsLocked(nowUtc))
+            .OrderBy(e => e.StartsAtUtc)
+            .ThenBy(e => e.SortOrder)
+            .FirstOrDefault();
+
+        var submittedCount = currentUserPicksByEvent.Count(kv => kv.Value.Count > 0);
+        var officialCount = events.Count(e => e.Status == EventStatus.Official);
+
+        var nextBanner = nextUpcoming is not null
+            ? $"""
+              <div class="surface-card p-5 sm:p-6 mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <div class="text-xs font-semibold uppercase tracking-wider text-sky-700 mb-1">
+                    Next Prediction Deadline · {H(CentralEuropeanTime.FormatRelative(nextUpcoming.StartsAtUtc, nowUtc))}
+                  </div>
+                  <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                    75th Four Hills Tournament Calendar
+                  </h1>
+                  <p class="text-sm text-slate-600 mt-1">
+                    <span class="font-semibold text-slate-800">{H(nextUpcoming.Title)}</span> locks on
+                    <span class="font-mono font-medium text-slate-800">{H(CentralEuropeanTime.FormatCet(nextUpcoming.StartsAtUtc))}</span>.
+                    {(nextUpcoming.Id is "overall" or "oberstdorf-quali" ? " Remember: Overall Tournament Top 10 also locks before Oberstdorf Qualification!" : "")}
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-3 shrink-0">
+                  <div class="px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 text-right">
+                    <div class="text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
+                      {(currentUser is not null ? "Your Picks" : "Completed")}
+                    </div>
+                    <div class="font-mono font-bold text-base text-slate-900">
+                      {(currentUser is not null ? $"{submittedCount} / {events.Count}" : $"{officialCount} / {events.Count} Official")}
+                    </div>
+                  </div>
+                  <a id="btn-next-deadline"
+                     href="/events/{H(nextUpcoming.Id)}"
+                     hx-get="/events/{H(nextUpcoming.Id)}"
+                     hx-target="#main-view"
+                     hx-push-url="true"
+                     class="btn-primary px-4 py-2.5 text-sm">
+                    Open {H(nextUpcoming.EventType == EventType.Overall ? "Overall Top 10" : nextUpcoming.Venue)} →
+                  </a>
+                </div>
+              </div>
+              """
+            : """
+              <div class="surface-card p-5 sm:p-6 mb-6">
+                <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                  75th Four Hills Tournament Calendar
+                </h1>
+                <p class="text-sm text-slate-600 mt-1">
+                  All tournament prediction windows have locked. Check final FIS standings and player scorecards below.
+                </p>
+              </div>
+              """;
+
+        var sb = new StringBuilder();
+        sb.Append(nextBanner);
+
+        // 1. Pre-Tournament Overall Top 10 Card
+        var overallEvent = events.FirstOrDefault(e => e.EventType == EventType.Overall);
+        if (overallEvent is not null)
+        {
+            sb.Append("""
+                <section aria-labelledby="heading-overall" class="mb-8">
+                  <div class="flex items-baseline justify-between mb-3">
+                    <h2 id="heading-overall" class="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Pre-Tournament Classification · 10× Points Multiplier
+                    </h2>
+                    <span class="font-mono text-xs text-amber-800 font-semibold">Max 630 pts</span>
+                  </div>
+                """);
+            sb.Append(RenderEventCard(
+                overallEvent,
+                currentUser,
+                currentUserPicksByEvent.TryGetValue(overallEvent.Id, out var op) ? op : [],
+                leaguePickCountsByEvent.GetValueOrDefault(overallEvent.Id, 0),
+                resultsByEvent.TryGetValue(overallEvent.Id, out var or) ? or : [],
+                nowUtc,
+                isFeaturedOverall: true));
+            sb.Append("</section>");
+        }
+
+        // 2. Four Hills grouped by HillOrder 1..4
+        var hillGroups = events
+            .Where(e => e.HillOrder > 0)
+            .GroupBy(e => e.HillOrder)
+            .OrderBy(g => g.Key);
+
+        sb.Append("""
+            <section aria-labelledby="heading-hills">
+              <div class="flex items-baseline justify-between mb-4">
+                <h2 id="heading-hills" class="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Tournament Stops · Qualifications &amp; Individual Competitions
+                </h2>
+                <span class="font-mono text-xs text-slate-500">Quali: 10→1 pts · Comp: max 63 pts</span>
+              </div>
+              <div class="space-y-6">
+            """);
+
+        foreach (var group in hillGroups)
+        {
+            var first = group.First();
+            sb.Append($"""
+                <div class="surface-card overflow-hidden">
+                  <div class="px-5 py-3.5 bg-slate-50/90 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5">
+                      <span class="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white font-mono text-xs font-bold">
+                        {group.Key}
+                      </span>
+                      <span class="text-base">{NationFlag(first.Country)}</span>
+                      <h3 class="font-bold text-slate-900 text-base">{H(first.Venue)}</h3>
+                      <span class="text-xs text-slate-500 font-medium">· {H(first.HillName)}</span>
+                    </div>
+                    <a href="{H(first.FisEventUrl)}"
+                       target="_blank"
+                       rel="noopener"
+                       class="font-mono text-xs text-slate-500 hover:text-sky-700">
+                      FIS Event #{first.FisEventId} ↗
+                    </a>
+                  </div>
+                  <div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200/80">
+                """);
+
+            foreach (var ev in group.OrderBy(e => e.SortOrder))
+            {
+                sb.Append(RenderEventCard(
+                    ev,
+                    currentUser,
+                    currentUserPicksByEvent.TryGetValue(ev.Id, out var up) ? up : [],
+                    leaguePickCountsByEvent.GetValueOrDefault(ev.Id, 0),
+                    resultsByEvent.TryGetValue(ev.Id, out var res) ? res : [],
+                    nowUtc,
+                    isFeaturedOverall: false));
+            }
+
+            sb.Append("""
+                  </div>
+                </div>
+                """);
+        }
+
+        sb.Append("""
+              </div>
+            </section>
+            """);
+
+        return sb.ToString();
+    }
+
+    private static string RenderEventCard(
+        TournamentEvent ev,
+        UserRecord? currentUser,
+        IReadOnlyList<PredictionEntry> userPicks,
+        int leagueSubmissionsCount,
+        IReadOnlyList<EventResultRow> results,
+        DateTimeOffset nowUtc,
+        bool isFeaturedOverall)
+    {
+        var locked = ev.IsLocked(nowUtc);
+        var statusBadge = ev.Status switch
+        {
+            EventStatus.Official => """<span class="badge badge-official">Official FIS Results</span>""",
+            EventStatus.Provisional => """<span class="badge badge-provisional">Provisional 4HT Standings</span>""",
+            EventStatus.Cancelled => """<span class="badge badge-locked">Cancelled</span>""",
+            _ when locked => """<span class="badge badge-locked">Locked · Awaiting FIS</span>""",
+            _ => $"""<span class="badge badge-open">Open · {H(CentralEuropeanTime.FormatRelative(ev.StartsAtUtc, nowUtc))}</span>"""
+        };
+
+        var typeLabel = ev.EventType switch
+        {
+            EventType.Overall => "Overall Top 10 (10×)",
+            EventType.Qualification => "Qualification Winner",
+            _ => "Competition Top 10"
+        };
+
+        string pickSummaryHtml;
+        if (userPicks.Count > 0)
+        {
+            var preview = string.Join(" · ", userPicks.Take(3).Select(p => $"{p.Position}. {H(ShortSurname(p.AthleteName))}"));
+            if (userPicks.Count > 3)
+            {
+                preview += $" (+{userPicks.Count - 3})";
+            }
+
+            pickSummaryHtml = $"""
+                <div class="mt-3 px-3 py-2 rounded-md bg-emerald-50/70 border border-emerald-200/80 text-xs flex items-center justify-between gap-2">
+                  <div class="truncate text-emerald-950">
+                    <span class="font-bold text-emerald-800">✓ Your pick:</span> {preview}
+                  </div>
+                  <span class="font-mono text-[11px] text-emerald-700 shrink-0">{userPicks.Count}/{ev.MaxPicks}</span>
+                </div>
+                """;
+        }
+        else if (currentUser is not null && !locked)
+        {
+            pickSummaryHtml = $"""
+                <div class="mt-3 px-3 py-2 rounded-md bg-amber-50/70 border border-amber-200/80 text-xs text-amber-900 flex items-center justify-between">
+                  <span>No prediction submitted yet</span>
+                  <span class="font-mono font-semibold">0/{ev.MaxPicks}</span>
+                </div>
+                """;
+        }
+        else
+        {
+            pickSummaryHtml = "";
+        }
+
+        string resultsPreviewHtml = "";
+        if (results.Count > 0)
+        {
+            var top3 = string.Join(" · ", results.Take(3).Select(r => $"{r.Rank}. {H(ShortSurname(r.AthleteName))} ({H(r.Nation)})"));
+            resultsPreviewHtml = $"""
+                <div class="mt-2.5 px-3 py-2 rounded-md bg-slate-100/80 text-xs text-slate-700 truncate">
+                  <span class="font-semibold text-slate-900">FIS Top 3:</span> {top3}
+                </div>
+                """;
+        }
+
+        var actionLabel = !locked && currentUser is not null
+            ? (userPicks.Count > 0 ? "Edit Prediction" : "Make Prediction")
+            : (results.Count > 0 ? "Results & Scores" : "View League Picks");
+
+        var containerClass = isFeaturedOverall
+            ? "surface-card p-5 sm:p-6 bg-amber-50/20"
+            : "p-5 flex flex-col justify-between";
+
+        return $"""
+            <article id="event-card-{H(ev.Id)}" class="{containerClass}">
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <span class="font-mono text-xs font-semibold text-slate-500 uppercase">{H(typeLabel)}</span>
+                  {statusBadge}
+                </div>
+                <h4 class="font-bold text-slate-900 text-base">{H(ev.Title)}</h4>
+                <div class="font-mono text-xs text-slate-500 mt-1">
+                  Deadline: {H(CentralEuropeanTime.FormatCet(ev.StartsAtUtc))}
+                </div>
+                {pickSummaryHtml}
+                {resultsPreviewHtml}
+              </div>
+
+              <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
+                <span class="text-xs text-slate-500">
+                  <span class="font-mono font-semibold text-slate-700">{leagueSubmissionsCount}</span> league {(leagueSubmissionsCount == 1 ? "entry" : "entries")}
+                </span>
+                <a id="btn-open-{H(ev.Id)}"
+                   href="/events/{H(ev.Id)}"
+                   hx-get="/events/{H(ev.Id)}"
+                   hx-target="#main-view"
+                   hx-push-url="true"
+                   class="{(!locked && currentUser is not null && userPicks.Count == 0 ? "btn-primary" : "btn-secondary")} text-xs px-3.5 py-1.5">
+                  {H(actionLabel)} →
+                </a>
+              </div>
+            </article>
+            """;
+    }
+
+    public static string ShortSurname(string fullName)
+    {
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            return "";
+        }
+
+        // FIS formats names as "PREVC Domen" or "KOBAYASHI Ryoyu" — extract uppercase family name tokens
+        var parts = fullName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var upperParts = parts.TakeWhile(p => p.Length > 1 && p.All(c => !char.IsLower(c))).ToList();
+        if (upperParts.Count > 0 && upperParts.Count < parts.Length)
+        {
+            var surname = string.Join(" ", upperParts);
+            var givenInitial = parts[upperParts.Count][0];
+            return $"{FormatTitleCase(surname)} {givenInitial}.";
+        }
+
+        return fullName;
+    }
+
+    private static string FormatTitleCase(string upper)
+    {
+        var words = upper.Split([' ', '-'], StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 1)
+        {
+            return char.ToUpperInvariant(upper[0]) + upper[1..].ToLowerInvariant();
+        }
+
+        return string.Join("-", upper.Split('-').Select(seg =>
+            string.Join(" ", seg.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(w => char.ToUpperInvariant(w[0]) + w[1..].ToLowerInvariant()))));
+    }
+}

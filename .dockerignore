@@ -1,0 +1,11 @@
+.git
+**/bin
+**/obj
+**/out
+**/publish
+data
+*.db
+*.db-wal
+*.db-shm
+tests
+README.md

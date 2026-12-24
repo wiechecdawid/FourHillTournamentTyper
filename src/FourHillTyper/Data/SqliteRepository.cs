@@ -1,0 +1,729 @@
+using System.Globalization;
+using FourHillTyper.Models;
+using Microsoft.Data.Sqlite;
+
+namespace FourHillTyper.Data;
+
+public sealed class SqliteRepository
+{
+    private readonly string _connectionString;
+
+    public SqliteRepository(string databasePath)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(databasePath));
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var builder = new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Shared,
+            ForeignKeys = true
+        };
+        _connectionString = builder.ToString();
+    }
+
+    private SqliteConnection OpenConnection()
+    {
+        var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;";
+        pragma.ExecuteNonQuery();
+        return conn;
+    }
+
+    public void Initialize()
+    {
+        using var conn = OpenConnection();
+        using (var wal = conn.CreateCommand())
+        {
+            wal.CommandText = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;";
+            wal.ExecuteNonQuery();
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    display_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS athletes (
+                    competitor_id INTEGER PRIMARY KEY,
+                    fis_code TEXT NOT NULL DEFAULT '',
+                    full_name TEXT NOT NULL,
+                    nation TEXT NOT NULL,
+                    wc_rank INTEGER NULL,
+                    wc_points INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS events (
+                    id TEXT PRIMARY KEY,
+                    fis_event_id INTEGER NOT NULL,
+                    fis_race_id INTEGER NOT NULL,
+                    fis_codex TEXT NOT NULL DEFAULT '',
+                    event_type INTEGER NOT NULL,
+                    hill_order INTEGER NOT NULL,
+                    sort_order INTEGER NOT NULL,
+                    venue TEXT NOT NULL,
+                    country TEXT NOT NULL,
+                    hill_name TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    starts_at_utc TEXT NOT NULL,
+                    status INTEGER NOT NULL DEFAULT 0,
+                    last_synced_at TEXT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS event_results (
+                    event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                    competitor_id INTEGER NOT NULL REFERENCES athletes(competitor_id),
+                    rank INTEGER NOT NULL,
+                    points_text TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (event_id, competitor_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_event_results_rank ON event_results(event_id, rank);
+
+                CREATE TABLE IF NOT EXISTS predictions (
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    competitor_id INTEGER NOT NULL REFERENCES athletes(competitor_id),
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, event_id, position),
+                    UNIQUE (user_id, event_id, competitor_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS sync_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    synced_at TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    message TEXT NOT NULL
+                );
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        SeedInitialData(conn);
+    }
+
+    private static void SeedInitialData(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+
+        foreach (var ev in TournamentSeed.GetDefaultEvents())
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT OR IGNORE INTO events
+                (id, fis_event_id, fis_race_id, fis_codex, event_type, hill_order, sort_order, venue, country, hill_name, title, starts_at_utc, status, last_synced_at)
+                VALUES ($id, $feid, $frid, $codex, $etype, $horder, $sorder, $venue, $country, $hname, $title, $starts, $status, NULL);
+                """;
+            cmd.Parameters.AddWithValue("$id", ev.Id);
+            cmd.Parameters.AddWithValue("$feid", ev.FisEventId);
+            cmd.Parameters.AddWithValue("$frid", ev.FisRaceId);
+            cmd.Parameters.AddWithValue("$codex", ev.FisCodex);
+            cmd.Parameters.AddWithValue("$etype", (int)ev.EventType);
+            cmd.Parameters.AddWithValue("$horder", ev.HillOrder);
+            cmd.Parameters.AddWithValue("$sorder", ev.SortOrder);
+            cmd.Parameters.AddWithValue("$venue", ev.Venue);
+            cmd.Parameters.AddWithValue("$country", ev.Country);
+            cmd.Parameters.AddWithValue("$hname", ev.HillName);
+            cmd.Parameters.AddWithValue("$title", ev.Title);
+            cmd.Parameters.AddWithValue("$starts", FormatIso(ev.StartsAtUtc));
+            cmd.Parameters.AddWithValue("$status", (int)ev.Status);
+            cmd.ExecuteNonQuery();
+        }
+
+        long athleteCount;
+        using (var checkCmd = conn.CreateCommand())
+        {
+            checkCmd.Transaction = tx;
+            checkCmd.CommandText = "SELECT COUNT(*) FROM athletes;";
+            athleteCount = (long)(checkCmd.ExecuteScalar() ?? 0L);
+        }
+
+        if (athleteCount == 0)
+        {
+            var nowIso = FormatIso(DateTimeOffset.UtcNow);
+            foreach (var a in TournamentSeed.GetFallbackAthletes())
+            {
+                UpsertAthleteInternal(conn, tx, a, nowIso, overwriteWcStats: true);
+            }
+        }
+
+        tx.Commit();
+    }
+
+    public UserRecord? CreateUser(string username, string displayName, string passwordHash)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        var now = DateTimeOffset.UtcNow;
+        cmd.CommandText = """
+            INSERT INTO users (username, display_name, password_hash, created_at)
+            VALUES ($u, $d, $p, $c)
+            ON CONFLICT(username) DO NOTHING
+            RETURNING id, username, display_name, password_hash, created_at;
+            """;
+        cmd.Parameters.AddWithValue("$u", username);
+        cmd.Parameters.AddWithValue("$d", displayName);
+        cmd.Parameters.AddWithValue("$p", passwordHash);
+        cmd.Parameters.AddWithValue("$c", FormatIso(now));
+
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadUser(reader) : null;
+    }
+
+    public UserRecord? GetUserByUsername(string username)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, username, display_name, password_hash, created_at FROM users WHERE username = $u LIMIT 1;";
+        cmd.Parameters.AddWithValue("$u", username);
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadUser(reader) : null;
+    }
+
+    public IReadOnlyList<UserRecord> GetAllUsers()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, username, display_name, password_hash, created_at FROM users ORDER BY display_name COLLATE NOCASE ASC;";
+        using var reader = cmd.ExecuteReader();
+        var list = new List<UserRecord>();
+        while (reader.Read())
+        {
+            list.Add(ReadUser(reader));
+        }
+
+        return list;
+    }
+
+    public void CreateSession(string tokenHash, long userId, DateTimeOffset expiresAtUtc)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            DELETE FROM sessions WHERE expires_at <= $now;
+            INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+            VALUES ($th, $uid, $exp, $now);
+            """;
+        cmd.Parameters.AddWithValue("$th", tokenHash);
+        cmd.Parameters.AddWithValue("$uid", userId);
+        cmd.Parameters.AddWithValue("$exp", FormatIso(expiresAtUtc));
+        cmd.Parameters.AddWithValue("$now", FormatIso(DateTimeOffset.UtcNow));
+        cmd.ExecuteNonQuery();
+    }
+
+    public UserRecord? GetUserBySessionTokenHash(string tokenHash, DateTimeOffset nowUtc)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT u.id, u.username, u.display_name, u.password_hash, u.created_at
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = $th AND s.expires_at > $now
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$th", tokenHash);
+        cmd.Parameters.AddWithValue("$now", FormatIso(nowUtc));
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadUser(reader) : null;
+    }
+
+    public void DeleteSession(string tokenHash)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM sessions WHERE token_hash = $th;";
+        cmd.Parameters.AddWithValue("$th", tokenHash);
+        cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<TournamentEvent> GetAllEvents()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, fis_event_id, fis_race_id, fis_codex, event_type, hill_order, sort_order,
+                   venue, country, hill_name, title, starts_at_utc, status, last_synced_at
+            FROM events
+            ORDER BY sort_order ASC;
+            """;
+        using var reader = cmd.ExecuteReader();
+        var list = new List<TournamentEvent>();
+        while (reader.Read())
+        {
+            list.Add(ReadEvent(reader));
+        }
+
+        return list;
+    }
+
+    public TournamentEvent? GetEventById(string eventId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, fis_event_id, fis_race_id, fis_codex, event_type, hill_order, sort_order,
+                   venue, country, hill_name, title, starts_at_utc, status, last_synced_at
+            FROM events
+            WHERE id = $id
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$id", eventId);
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadEvent(reader) : null;
+    }
+
+    public void UpdateEventSchedule(int fisRaceId, DateTimeOffset? startsAtUtc, string? fisCodex, bool isCancelled)
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE events
+                SET starts_at_utc = COALESCE($starts, starts_at_utc),
+                    fis_codex = CASE WHEN $codex IS NOT NULL AND $codex <> '' THEN $codex ELSE fis_codex END,
+                    status = CASE WHEN $cancelled = 1 THEN 3 ELSE status END
+                WHERE fis_race_id = $rid;
+                """;
+            cmd.Parameters.AddWithValue("$starts", startsAtUtc.HasValue ? FormatIso(startsAtUtc.Value) : DBNull.Value);
+            cmd.Parameters.AddWithValue("$codex", (object?)fisCodex ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cancelled", isCancelled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$rid", fisRaceId);
+            cmd.ExecuteNonQuery();
+        }
+
+        // Keep Overall Tournament deadline locked to Oberstdorf Qualification start time
+        using (var syncOverall = conn.CreateCommand())
+        {
+            syncOverall.Transaction = tx;
+            syncOverall.CommandText = """
+                UPDATE events
+                SET starts_at_utc = (SELECT starts_at_utc FROM events WHERE id = 'oberstdorf-quali')
+                WHERE id = 'overall';
+                """;
+            syncOverall.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+    }
+
+    public void UpsertAthletes(IEnumerable<AthleteRecord> athletes, bool overwriteWcStats)
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var nowIso = FormatIso(DateTimeOffset.UtcNow);
+        foreach (var athlete in athletes)
+        {
+            UpsertAthleteInternal(conn, tx, athlete, nowIso, overwriteWcStats);
+        }
+
+        tx.Commit();
+    }
+
+    public IReadOnlyList<AthleteRecord> GetAllAthletes()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT competitor_id, fis_code, full_name, nation, wc_rank, wc_points
+            FROM athletes
+            ORDER BY CASE WHEN wc_rank IS NULL THEN 1 ELSE 0 END ASC,
+                     wc_rank ASC,
+                     wc_points DESC,
+                     full_name COLLATE NOCASE ASC;
+            """;
+        using var reader = cmd.ExecuteReader();
+        var list = new List<AthleteRecord>();
+        while (reader.Read())
+        {
+            list.Add(new AthleteRecord(
+                CompetitorId: reader.GetInt32(0),
+                FisCode: reader.GetString(1),
+                FullName: reader.GetString(2),
+                Nation: reader.GetString(3),
+                WorldCupRank: reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                WorldCupPoints: reader.GetInt32(5)));
+        }
+
+        return list;
+    }
+
+    public void SaveEventResults(
+        string eventId,
+        IReadOnlyList<(AthleteRecord Athlete, int Rank, string PointsText)> results,
+        EventStatus newStatus,
+        DateTimeOffset syncedAtUtc)
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var nowIso = FormatIso(syncedAtUtc);
+
+        foreach (var (athlete, _, _) in results)
+        {
+            UpsertAthleteInternal(conn, tx, athlete, nowIso, overwriteWcStats: false);
+        }
+
+        using (var clearCmd = conn.CreateCommand())
+        {
+            clearCmd.Transaction = tx;
+            clearCmd.CommandText = "DELETE FROM event_results WHERE event_id = $eid;";
+            clearCmd.Parameters.AddWithValue("$eid", eventId);
+            clearCmd.ExecuteNonQuery();
+        }
+
+        foreach (var (athlete, rank, pointsText) in results)
+        {
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT OR REPLACE INTO event_results (event_id, competitor_id, rank, points_text)
+                VALUES ($eid, $cid, $rank, $pts);
+                """;
+            ins.Parameters.AddWithValue("$eid", eventId);
+            ins.Parameters.AddWithValue("$cid", athlete.CompetitorId);
+            ins.Parameters.AddWithValue("$rank", rank);
+            ins.Parameters.AddWithValue("$pts", pointsText);
+            ins.ExecuteNonQuery();
+        }
+
+        using (var updEv = conn.CreateCommand())
+        {
+            updEv.Transaction = tx;
+            updEv.CommandText = """
+                UPDATE events
+                SET status = $status,
+                    last_synced_at = $synced
+                WHERE id = $eid;
+                """;
+            updEv.Parameters.AddWithValue("$status", (int)newStatus);
+            updEv.Parameters.AddWithValue("$synced", nowIso);
+            updEv.Parameters.AddWithValue("$eid", eventId);
+            updEv.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+    }
+
+    public void TouchEventSyncTime(string eventId, DateTimeOffset syncedAtUtc)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE events SET last_synced_at = $synced WHERE id = $eid;";
+        cmd.Parameters.AddWithValue("$synced", FormatIso(syncedAtUtc));
+        cmd.Parameters.AddWithValue("$eid", eventId);
+        cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<EventResultRow> GetEventResults(string eventId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT r.event_id, r.competitor_id, r.rank, r.points_text, a.full_name, a.nation
+            FROM event_results r
+            JOIN athletes a ON a.competitor_id = r.competitor_id
+            WHERE r.event_id = $eid
+            ORDER BY r.rank ASC, a.full_name ASC;
+            """;
+        cmd.Parameters.AddWithValue("$eid", eventId);
+        using var reader = cmd.ExecuteReader();
+        var list = new List<EventResultRow>();
+        while (reader.Read())
+        {
+            list.Add(new EventResultRow(
+                EventId: reader.GetString(0),
+                CompetitorId: reader.GetInt32(1),
+                Rank: reader.GetInt32(2),
+                PointsText: reader.GetString(3),
+                AthleteName: reader.GetString(4),
+                Nation: reader.GetString(5)));
+        }
+
+        return list;
+    }
+
+    public Dictionary<string, List<EventResultRow>> GetAllResultsByEvent()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT r.event_id, r.competitor_id, r.rank, r.points_text, a.full_name, a.nation
+            FROM event_results r
+            JOIN athletes a ON a.competitor_id = r.competitor_id
+            ORDER BY r.event_id ASC, r.rank ASC, a.full_name ASC;
+            """;
+        using var reader = cmd.ExecuteReader();
+        var dict = new Dictionary<string, List<EventResultRow>>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            var row = new EventResultRow(
+                EventId: reader.GetString(0),
+                CompetitorId: reader.GetInt32(1),
+                Rank: reader.GetInt32(2),
+                PointsText: reader.GetString(3),
+                AthleteName: reader.GetString(4),
+                Nation: reader.GetString(5));
+            if (!dict.TryGetValue(row.EventId, out var list))
+            {
+                list = [];
+                dict[row.EventId] = list;
+            }
+
+            list.Add(row);
+        }
+
+        return dict;
+    }
+
+    public void SaveUserPredictions(long userId, string eventId, IReadOnlyList<int> orderedCompetitorIds, DateTimeOffset nowUtc)
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var nowIso = FormatIso(nowUtc);
+
+        using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM predictions WHERE user_id = $uid AND event_id = $eid;";
+            del.Parameters.AddWithValue("$uid", userId);
+            del.Parameters.AddWithValue("$eid", eventId);
+            del.ExecuteNonQuery();
+        }
+
+        for (var i = 0; i < orderedCompetitorIds.Count; i++)
+        {
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO predictions (user_id, event_id, position, competitor_id, updated_at)
+                VALUES ($uid, $eid, $pos, $cid, $upd);
+                """;
+            ins.Parameters.AddWithValue("$uid", userId);
+            ins.Parameters.AddWithValue("$eid", eventId);
+            ins.Parameters.AddWithValue("$pos", i + 1);
+            ins.Parameters.AddWithValue("$cid", orderedCompetitorIds[i]);
+            ins.Parameters.AddWithValue("$upd", nowIso);
+            ins.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+    }
+
+    public IReadOnlyList<PredictionEntry> GetUserPredictions(long userId, string eventId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.user_id, p.event_id, p.position, p.competitor_id, p.updated_at, a.full_name, a.nation
+            FROM predictions p
+            JOIN athletes a ON a.competitor_id = p.competitor_id
+            WHERE p.user_id = $uid AND p.event_id = $eid
+            ORDER BY p.position ASC;
+            """;
+        cmd.Parameters.AddWithValue("$uid", userId);
+        cmd.Parameters.AddWithValue("$eid", eventId);
+        using var reader = cmd.ExecuteReader();
+        var list = new List<PredictionEntry>();
+        while (reader.Read())
+        {
+            list.Add(ReadPrediction(reader));
+        }
+
+        return list;
+    }
+
+    public IReadOnlyList<PredictionEntry> GetEventPredictions(string eventId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.user_id, p.event_id, p.position, p.competitor_id, p.updated_at, a.full_name, a.nation
+            FROM predictions p
+            JOIN athletes a ON a.competitor_id = p.competitor_id
+            WHERE p.event_id = $eid
+            ORDER BY p.user_id ASC, p.position ASC;
+            """;
+        cmd.Parameters.AddWithValue("$eid", eventId);
+        using var reader = cmd.ExecuteReader();
+        var list = new List<PredictionEntry>();
+        while (reader.Read())
+        {
+            list.Add(ReadPrediction(reader));
+        }
+
+        return list;
+    }
+
+    public IReadOnlyList<PredictionEntry> GetAllPredictions()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.user_id, p.event_id, p.position, p.competitor_id, p.updated_at, a.full_name, a.nation
+            FROM predictions p
+            JOIN athletes a ON a.competitor_id = p.competitor_id
+            ORDER BY p.event_id ASC, p.user_id ASC, p.position ASC;
+            """;
+        using var reader = cmd.ExecuteReader();
+        var list = new List<PredictionEntry>();
+        while (reader.Read())
+        {
+            list.Add(ReadPrediction(reader));
+        }
+
+        return list;
+    }
+
+    public HashSet<string> GetUserSubmittedEventIds(long userId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT DISTINCT event_id FROM predictions WHERE user_id = $uid;";
+        cmd.Parameters.AddWithValue("$uid", userId);
+        using var reader = cmd.ExecuteReader();
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            set.Add(reader.GetString(0));
+        }
+
+        return set;
+    }
+
+    public void LogSync(string status, string message, DateTimeOffset syncedAtUtc)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO sync_log (synced_at, status, message) VALUES ($at, $st, $msg);
+            DELETE FROM sync_log WHERE id NOT IN (SELECT id FROM sync_log ORDER BY id DESC LIMIT 30);
+            """;
+        cmd.Parameters.AddWithValue("$at", FormatIso(syncedAtUtc));
+        cmd.Parameters.AddWithValue("$st", status);
+        cmd.Parameters.AddWithValue("$msg", message);
+        cmd.ExecuteNonQuery();
+    }
+
+    public SyncStatusRecord? GetLatestSyncStatus()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT synced_at, status, message FROM sync_log ORDER BY id DESC LIMIT 1;";
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+
+        return new SyncStatusRecord(
+            SyncedAtUtc: ParseIso(reader.GetString(0)),
+            Status: reader.GetString(1),
+            Message: reader.GetString(2));
+    }
+
+    private static void UpsertAthleteInternal(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        AthleteRecord athlete,
+        string nowIso,
+        bool overwriteWcStats)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = overwriteWcStats
+            ? """
+              INSERT INTO athletes (competitor_id, fis_code, full_name, nation, wc_rank, wc_points, updated_at)
+              VALUES ($cid, $code, $name, $nat, $rank, $pts, $upd)
+              ON CONFLICT(competitor_id) DO UPDATE SET
+                  fis_code = CASE WHEN excluded.fis_code <> '' THEN excluded.fis_code ELSE athletes.fis_code END,
+                  full_name = excluded.full_name,
+                  nation = CASE WHEN excluded.nation <> '' THEN excluded.nation ELSE athletes.nation END,
+                  wc_rank = excluded.wc_rank,
+                  wc_points = excluded.wc_points,
+                  updated_at = excluded.updated_at;
+              """
+            : """
+              INSERT INTO athletes (competitor_id, fis_code, full_name, nation, wc_rank, wc_points, updated_at)
+              VALUES ($cid, $code, $name, $nat, $rank, $pts, $upd)
+              ON CONFLICT(competitor_id) DO UPDATE SET
+                  fis_code = CASE WHEN excluded.fis_code <> '' THEN excluded.fis_code ELSE athletes.fis_code END,
+                  full_name = excluded.full_name,
+                  nation = CASE WHEN excluded.nation <> '' THEN excluded.nation ELSE athletes.nation END,
+                  updated_at = excluded.updated_at;
+              """;
+        cmd.Parameters.AddWithValue("$cid", athlete.CompetitorId);
+        cmd.Parameters.AddWithValue("$code", athlete.FisCode);
+        cmd.Parameters.AddWithValue("$name", athlete.FullName);
+        cmd.Parameters.AddWithValue("$nat", athlete.Nation);
+        cmd.Parameters.AddWithValue("$rank", athlete.WorldCupRank.HasValue ? athlete.WorldCupRank.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$pts", athlete.WorldCupPoints);
+        cmd.Parameters.AddWithValue("$upd", nowIso);
+        cmd.ExecuteNonQuery();
+    }
+
+    private static UserRecord ReadUser(SqliteDataReader reader) =>
+        new(
+            Id: reader.GetInt64(0),
+            Username: reader.GetString(1),
+            DisplayName: reader.GetString(2),
+            PasswordHash: reader.GetString(3),
+            CreatedAtUtc: ParseIso(reader.GetString(4)));
+
+    private static TournamentEvent ReadEvent(SqliteDataReader reader) =>
+        new(
+            Id: reader.GetString(0),
+            FisEventId: reader.GetInt32(1),
+            FisRaceId: reader.GetInt32(2),
+            FisCodex: reader.GetString(3),
+            EventType: (EventType)reader.GetInt32(4),
+            HillOrder: reader.GetInt32(5),
+            SortOrder: reader.GetInt32(6),
+            Venue: reader.GetString(7),
+            Country: reader.GetString(8),
+            HillName: reader.GetString(9),
+            Title: reader.GetString(10),
+            StartsAtUtc: ParseIso(reader.GetString(11)),
+            Status: (EventStatus)reader.GetInt32(12),
+            LastSyncedAtUtc: reader.IsDBNull(13) ? null : ParseIso(reader.GetString(13)));
+
+    private static PredictionEntry ReadPrediction(SqliteDataReader reader) =>
+        new(
+            UserId: reader.GetInt64(0),
+            EventId: reader.GetString(1),
+            Position: reader.GetInt32(2),
+            CompetitorId: reader.GetInt32(3),
+            UpdatedAtUtc: ParseIso(reader.GetString(4)),
+            AthleteName: reader.GetString(5),
+            Nation: reader.GetString(6));
+
+    private static string FormatIso(DateTimeOffset dt) =>
+        dt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+
+    private static DateTimeOffset ParseIso(string text) =>
+        DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
+}

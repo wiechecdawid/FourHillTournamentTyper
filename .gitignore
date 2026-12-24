@@ -1,0 +1,12 @@
+bin/
+obj/
+out/
+publish/
+node_modules/
+*.db
+*.db-shm
+*.db-wal
+data/
+.vs/
+.idea/
+.DS_Store
