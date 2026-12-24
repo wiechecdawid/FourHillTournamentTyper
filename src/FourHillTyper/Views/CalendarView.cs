@@ -29,24 +29,24 @@ public static class CalendarView
               <div class="surface-card p-5 sm:p-6 mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <div class="text-xs font-semibold uppercase tracking-wider text-sky-700 mb-1">
-                    Next Prediction Deadline · {H(CentralEuropeanTime.FormatRelative(nextUpcoming.StartsAtUtc, nowUtc))}
+                    Następny termin typowania · {H(CentralEuropeanTime.FormatRelative(nextUpcoming.StartsAtUtc, nowUtc))}
                   </div>
                   <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
-                    75th Four Hills Tournament Calendar
+                    Kalendarz 75. Turnieju Czterech Skoczni
                   </h1>
                   <p class="text-sm text-slate-600 mt-1">
-                    <span class="font-semibold text-slate-800">{H(nextUpcoming.Title)}</span> locks on
+                    <span class="font-semibold text-slate-800">{H(nextUpcoming.Title)}</span> zamyka się
                     <span class="font-mono font-medium text-slate-800">{H(CentralEuropeanTime.FormatCet(nextUpcoming.StartsAtUtc))}</span>.
-                    {(nextUpcoming.Id is "overall" or "oberstdorf-quali" ? " Remember: Overall Tournament Top 10 also locks before Oberstdorf Qualification!" : "")}
+                    {(nextUpcoming.Id is "overall" or "oberstdorf-quali" ? " Pamiętaj: typowanie klasyfikacji Turnieju zamyka się przed kwalifikacjami w Oberstdorfie!" : "")}
                   </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-3 shrink-0">
                   <div class="px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 text-right">
                     <div class="text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
-                      {(currentUser is not null ? "Your Picks" : "Completed")}
+                      {(currentUser is not null ? "Twoje typy" : "Ukończone")}
                     </div>
                     <div class="font-mono font-bold text-base text-slate-900">
-                      {(currentUser is not null ? $"{submittedCount} / {events.Count}" : $"{officialCount} / {events.Count} Official")}
+                      {(currentUser is not null ? $"{submittedCount} / {events.Count}" : $"{officialCount} / {events.Count} oficjalnych")}
                     </div>
                   </div>
                   <a id="btn-next-deadline"
@@ -55,7 +55,7 @@ public static class CalendarView
                      hx-target="#main-view"
                      hx-push-url="true"
                      class="btn-primary px-4 py-2.5 text-sm">
-                    Open {H(nextUpcoming.EventType == EventType.Overall ? "Overall Top 10" : nextUpcoming.Venue)} →
+                    Otwórz {H(nextUpcoming.EventType == EventType.Overall ? "klasyfikację Turnieju" : nextUpcoming.Venue)} →
                   </a>
                 </div>
               </div>
@@ -63,10 +63,10 @@ public static class CalendarView
             : """
               <div class="surface-card p-5 sm:p-6 mb-6">
                 <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
-                  75th Four Hills Tournament Calendar
+                  Kalendarz 75. Turnieju Czterech Skoczni
                 </h1>
                 <p class="text-sm text-slate-600 mt-1">
-                  All tournament prediction windows have locked. Check final FIS standings and player scorecards below.
+                  Wszystkie terminy typowania zostały zamknięte. Sprawdź poniżej końcową klasyfikację FIS i wyniki graczy.
                 </p>
               </div>
               """;
@@ -82,9 +82,9 @@ public static class CalendarView
                 <section aria-labelledby="heading-overall" class="mb-8">
                   <div class="flex items-baseline justify-between mb-3">
                     <h2 id="heading-overall" class="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Pre-Tournament Classification · 10× Points Multiplier
+                      Klasyfikacja przedturniejowa · mnożnik punktów 10×
                     </h2>
-                    <span class="font-mono text-xs text-amber-800 font-semibold">Max 630 pts</span>
+                    <span class="font-mono text-xs text-amber-800 font-semibold">Maks. 630 pkt</span>
                   </div>
                 """);
             sb.Append(RenderEventCard(
@@ -108,9 +108,9 @@ public static class CalendarView
             <section aria-labelledby="heading-hills">
               <div class="flex items-baseline justify-between mb-4">
                 <h2 id="heading-hills" class="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Tournament Stops · Qualifications &amp; Individual Competitions
+                  Zawody Turnieju · Kwalifikacje i konkursy indywidualne
                 </h2>
-                <span class="font-mono text-xs text-slate-500">Quali: 10→1 pts · Comp: max 63 pts</span>
+                <span class="font-mono text-xs text-slate-500">Kwalifikacje: 10→1 pkt · Konkurs: maks. 63 pkt</span>
               </div>
               <div class="space-y-6">
             """);
@@ -133,7 +133,7 @@ public static class CalendarView
                        target="_blank"
                        rel="noopener"
                        class="font-mono text-xs text-slate-500 hover:text-sky-700">
-                      FIS Event #{first.FisEventId} ↗
+                      Zawód FIS #{first.FisEventId} ↗
                     </a>
                   </div>
                   <div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200/80">
@@ -177,18 +177,18 @@ public static class CalendarView
         var locked = ev.IsLocked(nowUtc);
         var statusBadge = ev.Status switch
         {
-            EventStatus.Official => """<span class="badge badge-official">Official FIS Results</span>""",
-            EventStatus.Provisional => """<span class="badge badge-provisional">Provisional 4HT Standings</span>""",
-            EventStatus.Cancelled => """<span class="badge badge-locked">Cancelled</span>""",
-            _ when locked => """<span class="badge badge-locked">Locked · Awaiting FIS</span>""",
-            _ => $"""<span class="badge badge-open">Open · {H(CentralEuropeanTime.FormatRelative(ev.StartsAtUtc, nowUtc))}</span>"""
+            EventStatus.Official => """<span class="badge badge-official">Oficjalne wyniki FIS</span>""",
+            EventStatus.Provisional => """<span class="badge badge-provisional">Tymczasowa klasyfikacja 4HT</span>""",
+            EventStatus.Cancelled => """<span class="badge badge-locked">Odwołano</span>""",
+            _ when locked => """<span class="badge badge-locked">Zamknięte · Oczekiwanie na FIS</span>""",
+            _ => $"""<span class="badge badge-open">Otwarte · {H(CentralEuropeanTime.FormatRelative(ev.StartsAtUtc, nowUtc))}</span>"""
         };
 
         var typeLabel = ev.EventType switch
         {
-            EventType.Overall => "Overall Top 10 (10×)",
-            EventType.Qualification => "Qualification Winner",
-            _ => "Competition Top 10"
+            EventType.Overall => "Klasyfikacja Turnieju (10×)",
+            EventType.Qualification => "Zwycięzca kwalifikacji",
+            _ => "Dziesiątka konkursu"
         };
 
         string pickSummaryHtml;
@@ -203,7 +203,7 @@ public static class CalendarView
             pickSummaryHtml = $"""
                 <div class="mt-3 px-3 py-2 rounded-md bg-emerald-50/70 border border-emerald-200/80 text-xs flex items-center justify-between gap-2">
                   <div class="truncate text-emerald-950">
-                    <span class="font-bold text-emerald-800">✓ Your pick:</span> {preview}
+                    <span class="font-bold text-emerald-800">✓ Twój typ:</span> {preview}
                   </div>
                   <span class="font-mono text-[11px] text-emerald-700 shrink-0">{userPicks.Count}/{ev.MaxPicks}</span>
                 </div>
@@ -213,7 +213,7 @@ public static class CalendarView
         {
             pickSummaryHtml = $"""
                 <div class="mt-3 px-3 py-2 rounded-md bg-amber-50/70 border border-amber-200/80 text-xs text-amber-900 flex items-center justify-between">
-                  <span>No prediction submitted yet</span>
+                  <span>Nie przesłano jeszcze typu</span>
                   <span class="font-mono font-semibold">0/{ev.MaxPicks}</span>
                 </div>
                 """;
@@ -229,14 +229,14 @@ public static class CalendarView
             var top3 = string.Join(" · ", results.Take(3).Select(r => $"{r.Rank}. {H(ShortSurname(r.AthleteName))} ({H(r.Nation)})"));
             resultsPreviewHtml = $"""
                 <div class="mt-2.5 px-3 py-2 rounded-md bg-slate-100/80 text-xs text-slate-700 truncate">
-                  <span class="font-semibold text-slate-900">FIS Top 3:</span> {top3}
+                  <span class="font-semibold text-slate-900">Top 3 FIS:</span> {top3}
                 </div>
                 """;
         }
 
         var actionLabel = !locked && currentUser is not null
-            ? (userPicks.Count > 0 ? "Edit Prediction" : "Make Prediction")
-            : (results.Count > 0 ? "Results & Scores" : "View League Picks");
+            ? (userPicks.Count > 0 ? "Edytuj typ" : "Utwórz typ")
+            : (results.Count > 0 ? "Wyniki i punkty" : "Typy ligi");
 
         var containerClass = isFeaturedOverall
             ? "surface-card p-5 sm:p-6 bg-amber-50/20"
@@ -251,7 +251,7 @@ public static class CalendarView
                 </div>
                 <h4 class="font-bold text-slate-900 text-base">{H(ev.Title)}</h4>
                 <div class="font-mono text-xs text-slate-500 mt-1">
-                  Deadline: {H(CentralEuropeanTime.FormatCet(ev.StartsAtUtc))}
+                  Termin: {H(CentralEuropeanTime.FormatCet(ev.StartsAtUtc))}
                 </div>
                 {pickSummaryHtml}
                 {resultsPreviewHtml}
@@ -259,7 +259,7 @@ public static class CalendarView
 
               <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
                 <span class="text-xs text-slate-500">
-                  <span class="font-mono font-semibold text-slate-700">{leagueSubmissionsCount}</span> league {(leagueSubmissionsCount == 1 ? "entry" : "entries")}
+                  <span class="font-mono font-semibold text-slate-700">{leagueSubmissionsCount}</span> {(leagueSubmissionsCount == 1 ? "typ ligi" : "typów ligi")}
                 </span>
                 <a id="btn-open-{H(ev.Id)}"
                    href="/events/{H(ev.Id)}"

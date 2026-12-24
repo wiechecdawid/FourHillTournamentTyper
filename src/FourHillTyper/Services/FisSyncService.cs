@@ -67,7 +67,7 @@ public sealed class FisSyncService : BackgroundService
         if (now - _lastManualSyncUtc < TimeSpan.FromSeconds(45))
         {
             var waitSec = (int)Math.Ceiling(45 - (now - _lastManualSyncUtc).TotalSeconds);
-            return (false, $"Synced recently — please wait {waitSec}s before refreshing from FIS again.");
+            return (false, $"Synchronizacja wykonana niedawno — poczekaj {waitSec} s przed ponowną aktualizacją z FIS.");
         }
 
         _lastManualSyncUtc = now;
@@ -79,7 +79,7 @@ public sealed class FisSyncService : BackgroundService
     {
         if (!await _syncLock.WaitAsync(TimeSpan.FromSeconds(5), ct))
         {
-            return "FIS sync is already in progress.";
+            return "Synchronizacja FIS jest już w toku.";
         }
 
         var nowUtc = DateTimeOffset.UtcNow;
@@ -192,14 +192,14 @@ public sealed class FisSyncService : BackgroundService
                 }
             }
 
-            var msg = $"Synced with fis-ski.com ({(updatedAthletes > 0 ? $"{updatedAthletes} WC athletes, " : "")}{updatedResults} result tables updated).";
+            var msg = $"Zsynchronizowano z fis-ski.com ({(updatedAthletes > 0 ? $"{updatedAthletes} skoczków PŚ, " : "")}zaktualizowano {updatedResults} tabel wyników).";
             _repo.LogSync("OK", msg, nowUtc);
             return msg;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "FIS sync failed");
-            var err = $"FIS sync error: {ex.Message}";
+            var err = $"Błąd synchronizacji FIS: {ex.Message}";
             _repo.LogSync("WARN", err, nowUtc);
             return err;
         }

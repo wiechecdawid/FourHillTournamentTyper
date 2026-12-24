@@ -26,11 +26,11 @@ public static class EventDetailView
 
         var statusBadge = ev.Status switch
         {
-            EventStatus.Official => """<span class="badge badge-official">Official FIS Results</span>""",
-            EventStatus.Provisional => """<span class="badge badge-provisional">Provisional 4HT Standings</span>""",
-            EventStatus.Cancelled => """<span class="badge badge-locked">Cancelled</span>""",
-            _ when locked => """<span class="badge badge-locked">Locked · Awaiting Official FIS Results</span>""",
-            _ => $"""<span class="badge badge-open">Open · Locks {H(CentralEuropeanTime.FormatRelative(ev.StartsAtUtc, nowUtc))}</span>"""
+            EventStatus.Official => """<span class="badge badge-official">Oficjalne wyniki FIS</span>""",
+            EventStatus.Provisional => """<span class="badge badge-provisional">Tymczasowa klasyfikacja 4HT</span>""",
+            EventStatus.Cancelled => """<span class="badge badge-locked">Odwołano</span>""",
+            _ when locked => """<span class="badge badge-locked">Zamknięte · Oczekiwanie na oficjalne wyniki FIS</span>""",
+            _ => $"""<span class="badge badge-open">Otwarte · zamknięcie {H(CentralEuropeanTime.FormatRelative(ev.StartsAtUtc, nowUtc))}</span>"""
         };
 
         var sb = new StringBuilder();
@@ -44,7 +44,7 @@ public static class EventDetailView
                  hx-target="#main-view"
                  hx-push-url="true"
                  class="text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1">
-                ← Back to Tournament Calendar
+                ← Powrót do kalendarza Turnieju
               </a>
               <div class="flex items-center gap-1 overflow-x-auto pb-1">
             """);
@@ -53,7 +53,7 @@ public static class EventDetailView
         {
             var shortLabel = item.Id switch
             {
-                "overall" => "Overall 10×",
+                "overall" => "Klasyfikacja 10×",
                 "oberstdorf-quali" => "OBE Q",
                 "oberstdorf-comp" => "OBE",
                 "gapa-quali" => "GAP Q",
@@ -84,9 +84,9 @@ public static class EventDetailView
         // Event Header Card
         var scoringSubtitle = ev.EventType switch
         {
-            EventType.Qualification => "Pick the Qualification Winner · 10 pts for 1st, 9 pts for 2nd, down to 1 pt for 10th place.",
-            EventType.Overall => "Pick the Overall Four Hills Top 10 before Oberstdorf Qualification · Single competition scoring ×10 (up to 630 pts).",
-            _ => "Pick the Competition Top 10 · Exact places 10/8/7, 5 (4–6), 3 (7–10) · Range set bonus +6 / +4 / +1 for guessing all jumpers of 1–3 / 4–6 / 7–10 · Max 63 pts."
+            EventType.Qualification => "Typuj zwycięzcę kwalifikacji · 10 pkt za 1. miejsce, 9 pkt za 2., aż do 1 pkt za 10.",
+            EventType.Overall => "Typuj dziesiątkę klasyfikacji Turnieju przed kwalifikacjami w Oberstdorfie · punktacja konkursowa ×10 (maks. 630 pkt).",
+            _ => "Typuj dziesiątkę konkursu · dokładne miejsca 10/8/7, 5 (4–6), 3 (7–10) · bonus za komplet 1–3 / 4–6 / 7–10 wynosi +6 / +4 / +1 · maks. 63 pkt."
         };
 
         sb.Append($"""
@@ -107,13 +107,13 @@ public static class EventDetailView
                 </div>
                 <div class="flex flex-wrap items-center gap-3 shrink-0 text-xs">
                   <div class="px-3 py-1.5 rounded-md bg-slate-50 border border-slate-200 font-mono text-slate-700">
-                    Lock: <span class="font-bold text-slate-900">{H(CentralEuropeanTime.FormatCet(ev.StartsAtUtc))}</span>
+                    Zamknięcie: <span class="font-bold text-slate-900">{H(CentralEuropeanTime.FormatCet(ev.StartsAtUtc))}</span>
                   </div>
                   <a href="{H(ev.FisResultsUrl)}"
                      target="_blank"
                      rel="noopener"
                      class="btn-secondary px-3 py-1.5 text-xs font-mono">
-                    FIS Race #{ev.FisRaceId} ↗
+                    Zawód FIS #{ev.FisRaceId} ↗
                   </a>
                 </div>
               </div>
@@ -142,8 +142,8 @@ public static class EventDetailView
             sb.Append("""
                 <div class="surface-card p-6 mb-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                   <div>
-                    <h2 class="text-base font-bold text-slate-900">Sign in to submit your prediction</h2>
-                    <p class="text-sm text-slate-600 mt-0.5">Predictions for this event are open until the scheduled FIS start time.</p>
+                    <h2 class="text-base font-bold text-slate-900">Zaloguj się, aby przesłać typ</h2>
+                    <p class="text-sm text-slate-600 mt-0.5">Typowanie tego wydarzenia jest otwarte do zaplanowanej godziny startu FIS.</p>
                   </div>
                   <a id="btn-event-signin"
                      href="/auth"
@@ -151,7 +151,7 @@ public static class EventDetailView
                      hx-target="#main-view"
                      hx-push-url="true"
                      class="btn-primary text-sm px-4 py-2 shrink-0">
-                    Sign in / Create Account →
+                    Zaloguj się / Utwórz konto →
                   </a>
                 </div>
                 """);
@@ -188,8 +188,8 @@ public static class EventDetailView
             $"""<button type="button" data-nation-filter="{nat}" class="nation-chip {(idx == 0 ? "nation-chip-active" : "")}">{nat}</button>"""));
 
         var heading = ev.EventType == EventType.Qualification
-            ? "Your Qualification Winner Choice"
-            : $"Your {H(ev.Title)} Ordering";
+            ? "Twój typ zwycięzcy kwalifikacji"
+            : $"Twoja kolejność: {H(ev.Title)}";
 
         return $"""
             <section aria-labelledby="heading-picker"
@@ -211,8 +211,8 @@ public static class EventDetailView
                     <h2 id="heading-picker" class="text-base sm:text-lg font-bold text-slate-900">{heading}</h2>
                     <p class="text-xs text-slate-500 mt-0.5">
                       {(ev.MaxPicks == 1
-                        ? "Click a ski jumper on the right to select your qualification winner."
-                        : "Tap or drag jumpers to order slots 1–10. You can update your picks anytime before the deadline.")}
+                        ? "Kliknij skoczka po prawej, aby wybrać zwycięzcę kwalifikacji."
+                        : "Dotknij lub przeciągnij skoczków, aby ustawić miejsca 1–10. Typy możesz zmieniać do czasu zamknięcia.")}
                     </p>
                   </div>
                   <div class="flex items-center gap-2.5">
@@ -220,10 +220,10 @@ public static class EventDetailView
                       {userPicks.Count} / {ev.MaxPicks}
                     </span>
                     <button id="btn-clear-picks" type="button" data-clear-picks class="btn-secondary text-xs px-3 py-2">
-                      Clear
+                      Wyczyść
                     </button>
                     <button id="btn-save-prediction" type="submit" data-submit-picks class="btn-primary text-xs px-4 py-2">
-                      Save Prediction
+                      Zapisz typ
                     </button>
                   </div>
                 </div>
@@ -238,7 +238,7 @@ public static class EventDetailView
                       <input id="input-athlete-search"
                              type="search"
                              data-athlete-search
-                             placeholder="Search ski jumper or nation (e.g. Prevc, Kraft, POL)..."
+                             placeholder="Szukaj skoczka lub kraju (np. Prevc, Kraft, POL)..."
                              class="form-input text-sm py-2" />
                       <div class="flex flex-wrap items-center gap-1">
                         {chipsHtml}
@@ -255,15 +255,15 @@ public static class EventDetailView
     private static string RenderOfficialResultsTable(TournamentEvent ev, IReadOnlyList<EventResultRow> results)
     {
         var label = ev.Status == EventStatus.Provisional
-            ? "Provisional FIS Four Hills Standings (In Progress)"
-            : "Official FIS Top 15 Results";
+            ? "Tymczasowa klasyfikacja Turnieju Czterech Skoczni FIS (w toku)"
+            : "Oficjalne wyniki Top 15 FIS";
 
         var sb = new StringBuilder();
         sb.Append($"""
             <section aria-labelledby="heading-fis-results" class="surface-card overflow-hidden mb-8">
               <div class="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
                 <h2 id="heading-fis-results" class="text-sm font-bold tracking-tight">{H(label)}</h2>
-                <span class="font-mono text-xs text-slate-300">{results.Count} ranked athletes</span>
+                <span class="font-mono text-xs text-slate-300">Zaklasyfikowani: {results.Count}</span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px bg-slate-200">
             """);
@@ -318,9 +318,9 @@ public static class EventDetailView
             <section aria-labelledby="heading-league-picks">
               <div class="flex items-baseline justify-between mb-3">
                 <h2 id="heading-league-picks" class="text-sm font-bold uppercase tracking-wider text-slate-500">
-                  League Predictions ({usersWithPicks.Count})
+                  Typy ligi ({usersWithPicks.Count})
                 </h2>
-                <span class="text-xs text-slate-500">All player picks are public</span>
+                <span class="text-xs text-slate-500">Wszystkie typy graczy są publiczne</span>
               </div>
             """);
 
@@ -328,7 +328,7 @@ public static class EventDetailView
         {
             sb.Append("""
                 <div class="surface-card p-8 text-center text-sm text-slate-500">
-                  No player has submitted a prediction for this event yet.
+                  Żaden gracz nie przesłał jeszcze typu dla tego wydarzenia.
                 </div>
                 </section>
                 """);
@@ -355,7 +355,7 @@ public static class EventDetailView
             var isMe = currentUser is not null && currentUser.Id == item.User.Id;
             var lastUpdated = item.Picks.Max(p => p.UpdatedAtUtc);
             var headerRight = item.Score is not null
-                ? $"""<span class="font-mono font-extrabold text-sm px-2.5 py-1 rounded bg-slate-900 text-white">{item.Score.TotalPoints} pts</span>"""
+                ? $"""<span class="font-mono font-extrabold text-sm px-2.5 py-1 rounded bg-slate-900 text-white">{item.Score.TotalPoints} pkt</span>"""
                 : $"""<span class="font-mono text-[11px] text-slate-400">{H(CentralEuropeanTime.FormatCet(lastUpdated))}</span>""";
 
             sb.Append($"""
@@ -364,7 +364,7 @@ public static class EventDetailView
                     <div class="flex items-center gap-2 min-w-0">
                       <span class="font-bold text-sm text-slate-900 truncate">{H(item.User.DisplayName)}</span>
                       <span class="font-mono text-xs text-slate-400">@{H(item.User.Username)}</span>
-                      {(isMe ? """<span class="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-sky-100 text-sky-800">You</span>""" : "")}
+                      {(isMe ? """<span class="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-sky-100 text-sky-800">Ty</span>""" : "")}
                     </div>
                     {headerRight}
                   </div>
@@ -377,10 +377,10 @@ public static class EventDetailView
                 {
                     var ptsBadge = d.TotalPoints > 0
                         ? (d.ExactPositionBonus > 0 || (ev.EventType == EventType.Qualification && d.ActualRank == 1)
-                            ? $"""<span class="font-mono text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">+{d.TotalPoints} (Exact #{d.ActualRank})</span>"""
+                            ? $"""<span class="font-mono text-xs font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">+{d.TotalPoints} (dokładnie #{d.ActualRank})</span>"""
                             : $"""<span class="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-sky-100 text-sky-900">+{d.TotalPoints} (FIS #{d.ActualRank})</span>""")
                         : d.InRange
-                            ? $"""<span class="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-sky-50 text-sky-800">0 · in range (FIS #{d.ActualRank})</span>"""
+                            ? $"""<span class="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-sky-50 text-sky-800">0 · w przedziale (FIS #{d.ActualRank})</span>"""
                             : $"""<span class="font-mono text-xs text-slate-400">0 {(d.ActualRank.HasValue ? $"(FIS #{d.ActualRank})" : "")}</span>""";
 
                     sb.Append($"""
@@ -398,8 +398,8 @@ public static class EventDetailView
                 foreach (var rb in item.Score.RangeBonuses)
                 {
                     var rbBadge = rb.Achieved
-                        ? $"""<span class="font-mono text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900">+{rb.Points} set bonus</span>"""
-                        : $"""<span class="font-mono text-xs text-slate-400">0 · {rb.InRangeCount}/{rb.SlotCount} in range</span>""";
+                        ? $"""<span class="font-mono text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900">+{rb.Points} bonus za komplet</span>"""
+                        : $"""<span class="font-mono text-xs text-slate-400">0 · {rb.InRangeCount}/{rb.SlotCount} w przedziale</span>""";
                     sb.Append($"""
                         <div class="px-4 py-2 flex items-center justify-between gap-2 text-xs bg-slate-50/60">
                           <span class="font-semibold text-slate-600">{H(rb.Label)} set</span>

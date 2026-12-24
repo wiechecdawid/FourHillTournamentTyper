@@ -69,12 +69,12 @@
     }
 
     function slotPtsHint(pos, mult) {
-      if (maxPicks === 1) return "10→1 pts";
-      if (pos === 1) return 10 * mult + " pts exact";
-      if (pos === 2) return 8 * mult + " pts exact";
-      if (pos === 3) return 7 * mult + " pts exact";
-      if (pos <= 6) return 5 * mult + " pts exact";
-      return 3 * mult + " pts exact";
+      if (maxPicks === 1) return "10→1 pkt";
+      if (pos === 1) return 10 * mult + " pkt za dokładne miejsce";
+      if (pos === 2) return 8 * mult + " pkt za dokładne miejsce";
+      if (pos === 3) return 7 * mult + " pkt za dokładne miejsce";
+      if (pos <= 6) return 5 * mult + " pkt za dokładne miejsce";
+      return 3 * mult + " pkt za dokładne miejsce";
     }
 
     const multiplier = parseInt(root.dataset.multiplier || "1", 10);
@@ -88,10 +88,10 @@
         if (maxPicks === 10 && (pos === 1 || pos === 4 || pos === 7)) {
           const headerText =
             pos === 1
-              ? `Podium 1–3 · +${6 * multiplier} if all 3 on podium · ${10 * multiplier}/${8 * multiplier}/${7 * multiplier} exact`
+              ? `Podium 1–3 · +${6 * multiplier}, jeśli wszystkie 3 są na podium · ${10 * multiplier}/${8 * multiplier}/${7 * multiplier} za dokładne miejsce`
               : pos === 4
-              ? `Places 4–6 · +${4 * multiplier} if all 3 in 4–6 · ${5 * multiplier} exact`
-              : `Places 7–10 · +${1 * multiplier} if all 4 in 7–10 · ${3 * multiplier} exact`;
+              ? `Miejsca 4–6 · +${4 * multiplier}, jeśli wszystkie 3 mieszczą się w 4–6 · ${5 * multiplier} za dokładne miejsce`
+              : `Miejsca 7–10 · +${1 * multiplier}, jeśli wszystkie 4 mieszczą się w 7–10 · ${3 * multiplier} za dokładne miejsce`;
           html += `<div class="slot-group-label">${escapeHtml(headerText)}</div>`;
         }
 
@@ -120,11 +120,11 @@
               <div class="flex items-center gap-1 shrink-0">
                 ${
                   maxPicks > 1
-                    ? `<button type="button" class="slot-icon-btn" data-move-up="${i}" title="Move up" ${i === 0 ? "disabled" : ""}>↑</button>
-                       <button type="button" class="slot-icon-btn" data-move-down="${i}" title="Move down" ${i === maxPicks - 1 ? "disabled" : ""}>↓</button>`
+                    ? `<button type="button" class="slot-icon-btn" data-move-up="${i}" title="Przesuń w górę" ${i === 0 ? "disabled" : ""}>↑</button>
+                       <button type="button" class="slot-icon-btn" data-move-down="${i}" title="Przesuń w dół" ${i === maxPicks - 1 ? "disabled" : ""}>↓</button>`
                     : ""
                 }
-                <button type="button" class="slot-icon-btn slot-remove-btn" data-remove-slot="${i}" title="Remove">✕</button>
+                <button type="button" class="slot-icon-btn slot-remove-btn" data-remove-slot="${i}" title="Usuń">✕</button>
               </div>
             </div>`;
         } else {
@@ -133,7 +133,7 @@
                  data-slot-index="${i}">
               <div class="flex items-center gap-2.5">
                 <span class="slot-badge ${posClass}">${pos}</span>
-                <span class="text-sm text-slate-400">${isActive ? "Select a jumper from the list →" : "Empty slot — tap to target"}</span>
+                <span class="text-sm text-slate-400">${isActive ? "Wybierz skoczka z listy →" : "Puste miejsce — dotknij, aby wybrać"}</span>
               </div>
               <span class="font-mono text-xs text-slate-400">${escapeHtml(slotPtsHint(pos, multiplier))}</span>
             </div>`;
@@ -162,14 +162,14 @@
       });
 
       if (filtered.length === 0) {
-        rosterContainer.innerHTML = `<div class="p-6 text-center text-sm text-slate-500">No ski jumpers match your filter.</div>`;
+        rosterContainer.innerHTML = `<div class="p-6 text-center text-sm text-slate-500">Brak skoczków pasujących do filtrów.</div>`;
         return;
       }
 
       let html = "";
       for (const a of filtered) {
         const pickedPos = pickedIndexById.get(a.id);
-        const wcText = a.wcRank ? `WC #${a.wcRank} · ${a.wcPts}p` : "WC Roster";
+        const wcText = a.wcRank ? `PŚ #${a.wcRank} · ${a.wcPts} pkt` : "Skład PŚ";
         if (pickedPos) {
           html += `
             <button type="button"
@@ -179,7 +179,7 @@
                 <span class="nation-tag">${escapeHtml(a.nation)}</span>
                 <span class="font-medium text-slate-500 truncate text-sm">${escapeHtml(a.name)}</span>
               </div>
-              <span class="picked-pill">Picked #${pickedPos}</span>
+              <span class="picked-pill">Wybrano #${pickedPos}</span>
             </button>`;
         } else {
           html += `

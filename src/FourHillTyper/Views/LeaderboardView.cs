@@ -20,15 +20,15 @@ public static class LeaderboardView
             <div class="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
               <div>
                 <div class="text-xs font-semibold uppercase tracking-wider text-sky-700 mb-1">
-                  75th Vierschanzentournee · General Classification
+                  75. Turniej Czterech Skoczni · Klasyfikacja generalna
                 </div>
-                <h1 class="text-2xl font-extrabold tracking-tight text-slate-900">League Standings</h1>
+                <h1 class="text-2xl font-extrabold tracking-tight text-slate-900">Klasyfikacja ligi</h1>
                 <p class="text-sm text-slate-600 mt-1">
-                  Updated automatically after each official FIS qualification and competition result ({officialEvents} / {events.Count} events official).
+                  Aktualizowana automatycznie po każdym oficjalnym wyniku kwalifikacji i konkursu FIS ({officialEvents} / {events.Count} oficjalnych zawodów).
                 </p>
               </div>
               <div class="font-mono text-xs text-slate-500">
-                Max possible tournament total: <span class="font-bold text-slate-800">922 pts</span>
+                Maksymalna możliwa suma Turnieju: <span class="font-bold text-slate-800">922 pkt</span>
               </div>
             </div>
             """);
@@ -37,10 +37,10 @@ public static class LeaderboardView
         {
             sb.Append("""
                 <div class="surface-card p-10 text-center">
-                  <h2 class="text-base font-bold text-slate-900">No players registered yet</h2>
-                  <p class="text-sm text-slate-600 mt-1 mb-5">Create the first account and submit your Overall Tournament Top 10 before Oberstdorf Qualification starts.</p>
+                  <h2 class="text-base font-bold text-slate-900">Nie ma jeszcze zarejestrowanych graczy</h2>
+                  <p class="text-sm text-slate-600 mt-1 mb-5">Utwórz pierwsze konto i wyślij typ klasyfikacji końcowej Turnieju przed rozpoczęciem kwalifikacji w Oberstdorfie.</p>
                   <a href="/auth" hx-get="/auth" hx-target="#main-view" hx-push-url="true" class="btn-primary text-sm px-4 py-2">
-                    Create Account →
+                    Utwórz konto →
                   </a>
                 </div>
                 """);
@@ -53,11 +53,11 @@ public static class LeaderboardView
                 <table class="w-full text-left border-collapse">
                   <thead>
                     <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                      <th class="py-3.5 pl-5 pr-3 w-16">Rank</th>
-                      <th class="py-3.5 px-3">Player</th>
-                      <th class="py-3.5 px-3 text-right">Quali</th>
-                      <th class="py-3.5 px-3 text-right">4 Hills</th>
-                      <th class="py-3.5 px-3 text-right">Overall (10×)</th>
+                      <th class="py-3.5 pl-5 pr-3 w-16">Miejsce</th>
+                      <th class="py-3.5 px-3">Gracz</th>
+                      <th class="py-3.5 px-3 text-right">Kwal.</th>
+                      <th class="py-3.5 px-3 text-right">4 Skocznie</th>
+                      <th class="py-3.5 px-3 text-right">Klasyfikacja (10×)</th>
             """);
 
         if (hasProvisionalOverall)
@@ -66,9 +66,9 @@ public static class LeaderboardView
         }
 
         sb.Append("""
-                      <th class="py-3.5 px-3 text-right">Exact Hits</th>
-                      <th class="py-3.5 px-3 text-right">Picks</th>
-                      <th class="py-3.5 pl-3 pr-5 text-right">Official Pts</th>
+                      <th class="py-3.5 px-3 text-right">Trafienia dokładne</th>
+                      <th class="py-3.5 px-3 text-right">Typy</th>
+                      <th class="py-3.5 pl-3 pr-5 text-right">Punkty oficjalne</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-100 text-sm">
@@ -92,7 +92,7 @@ public static class LeaderboardView
                   <td class="py-3.5 px-3">
                     <div class="font-bold text-slate-900 flex items-center gap-2">
                       <span>{H(entry.DisplayName)}</span>
-                      {(isMe ? """<span class="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-sky-100 text-sky-800">You</span>""" : "")}
+                      {(isMe ? """<span class="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-sky-100 text-sky-800">Ty</span>""" : "")}
                     </div>
                     <div class="font-mono text-xs text-slate-400">@{H(entry.Username)}</div>
                   </td>
@@ -104,7 +104,7 @@ public static class LeaderboardView
             if (hasProvisionalOverall)
             {
                 sb.Append($"""
-                    <td class="py-3.5 px-3 text-right font-mono text-amber-700 font-semibold" title="Projected total including current provisional 4HT standings">
+                    <td class="py-3.5 px-3 text-right font-mono text-amber-700 font-semibold" title="Przewidywana suma z uwzględnieniem tymczasowej klasyfikacji Turnieju 4HT">
                       {entry.OfficialPoints + entry.ProvisionalOverallPoints} <span class="text-xs font-normal">(+{entry.ProvisionalOverallPoints})</span>
                     </td>
                     """);

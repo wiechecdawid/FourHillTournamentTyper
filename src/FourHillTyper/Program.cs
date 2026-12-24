@@ -143,7 +143,7 @@ app.MapGet("/", (HttpContext ctx, SqliteRepository repo) =>
         DateTimeOffset.UtcNow);
 
     var full = LayoutView.RenderPage(
-        pageTitle: "Tournament Calendar",
+        pageTitle: "Kalendarz Turnieju",
         activeTab: "calendar",
         currentUser: user,
         latestSync: repo.GetLatestSyncStatus(),
@@ -165,7 +165,7 @@ app.MapGet("/leaderboard", (HttpContext ctx, SqliteRepository repo) =>
     var mainHtml = LeaderboardView.Render(entries, user, events);
 
     var full = LayoutView.RenderPage(
-        pageTitle: "League Standings",
+        pageTitle: "Klasyfikacja ligi",
         activeTab: "leaderboard",
         currentUser: user,
         latestSync: repo.GetLatestSyncStatus(),
@@ -179,7 +179,7 @@ app.MapGet("/rules", (HttpContext ctx, SqliteRepository repo) =>
 {
     var user = ResolveCurrentUser(ctx, repo);
     var full = LayoutView.RenderPage(
-        pageTitle: "Scoring Rules",
+        pageTitle: "Zasady punktacji",
         activeTab: "rules",
         currentUser: user,
         latestSync: repo.GetLatestSyncStatus(),
@@ -255,7 +255,7 @@ app.MapPost("/events/{id}/predict", async (HttpContext ctx, SqliteRepository rep
 
     if (ev.IsLocked(nowUtc))
     {
-        notice = "This event is already locked — predictions can no longer be modified.";
+        notice = "To wydarzenie jest już zamknięte — typów nie można już zmieniać.";
         isError = true;
     }
     else
@@ -276,14 +276,14 @@ app.MapPost("/events/{id}/predict", async (HttpContext ctx, SqliteRepository rep
         if (parsedIds.Count != ev.MaxPicks)
         {
             notice = ev.MaxPicks == 1
-                ? "Please select 1 ski jumper for the qualification winner."
-                : $"Please fill all 10 positions with 10 distinct ski jumpers (received {parsedIds.Count}).";
+                ? "Wybierz 1 skoczka jako zwycięzcę kwalifikacji."
+                : $"Uzupełnij wszystkie 10 miejsc 10 różnymi skoczkami (otrzymano {parsedIds.Count}).";
             isError = true;
         }
         else
         {
             repo.SaveUserPredictions(user.Id, ev.Id, parsedIds, nowUtc);
-            notice = $"Saved your prediction for {ev.Title}.";
+            notice = $"Zapisano typ dla {ev.Title}.";
             isError = false;
         }
     }
@@ -331,7 +331,7 @@ app.MapGet("/auth", (HttpContext ctx, SqliteRepository repo) =>
 
     var mainHtml = AuthView.Render(requireInviteCode: !string.IsNullOrEmpty(inviteCode));
     var full = LayoutView.RenderPage(
-        pageTitle: "Sign In",
+        pageTitle: "Logowanie",
         activeTab: "auth",
         currentUser: user,
         latestSync: repo.GetLatestSyncStatus(),
@@ -352,10 +352,10 @@ app.MapPost("/auth/login", async (HttpContext ctx, SqliteRepository repo) =>
     {
         var mainHtml = AuthView.Render(
             requireInviteCode: !string.IsNullOrEmpty(inviteCode),
-            errorMessage: "Invalid username or password.",
+            errorMessage: "Nieprawidłowa nazwa użytkownika lub hasło.",
             activeMode: "login",
             prefillUsername: username);
-        var page = LayoutView.RenderPage("Sign In", "auth", null, repo.GetLatestSyncStatus(), mainHtml, isHtmxRequest: false);
+        var page = LayoutView.RenderPage("Logowanie", "auth", null, repo.GetLatestSyncStatus(), mainHtml, isHtmxRequest: false);
         await WriteHtmlAsync(ctx, page, StatusCodes.Status401Unauthorized);
         return;
     }
@@ -375,15 +375,15 @@ app.MapPost("/auth/register", async (HttpContext ctx, SqliteRepository repo) =>
     string? error = null;
     if (!string.IsNullOrEmpty(inviteCode) && !string.Equals(submittedInvite, inviteCode, StringComparison.Ordinal))
     {
-        error = "Invalid league invite code.";
+        error = "Nieprawidłowy kod zaproszenia do ligi.";
     }
     else if (username.Length is < 2 or > 24 || !UsernamePattern.IsValid(username))
     {
-        error = "Username must be 2–24 characters using letters, digits, '_', '-', or '.'.";
+        error = "Nazwa użytkownika musi mieć 2–24 znaków i może zawierać litery, cyfry, '_', '-' lub '.'.";
     }
     else if (password.Length < 6)
     {
-        error = "Password must be at least 6 characters long.";
+        error = "Hasło musi mieć co najmniej 6 znaków.";
     }
 
     if (error is null)
@@ -401,7 +401,7 @@ app.MapPost("/auth/register", async (HttpContext ctx, SqliteRepository repo) =>
         var created = repo.CreateUser(username, displayName, hash);
         if (created is null)
         {
-            error = "That username is already taken. Please choose another or sign in.";
+            error = "Ta nazwa użytkownika jest już zajęta. Wybierz inną nazwę albo się zaloguj.";
         }
         else
         {
@@ -417,7 +417,7 @@ app.MapPost("/auth/register", async (HttpContext ctx, SqliteRepository repo) =>
         activeMode: "register",
         prefillUsername: username,
         prefillDisplayName: displayName);
-    var page = LayoutView.RenderPage("Create Account", "auth", null, repo.GetLatestSyncStatus(), mainHtml, isHtmxRequest: false);
+    var page = LayoutView.RenderPage("Utwórz konto", "auth", null, repo.GetLatestSyncStatus(), mainHtml, isHtmxRequest: false);
     await WriteHtmlAsync(ctx, page, StatusCodes.Status400BadRequest);
 });
 

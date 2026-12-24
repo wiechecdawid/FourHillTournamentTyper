@@ -22,8 +22,8 @@ public static class AuthView
         var inviteInput = requireInviteCode
             ? """
               <div>
-                <label for="input-reg-invite" class="block text-xs font-bold text-slate-700 mb-1">League Invite Code</label>
-                <input id="input-reg-invite" name="inviteCode" type="text" required class="form-input" placeholder="Shared invite code" />
+                <label for="input-reg-invite" class="block text-xs font-bold text-slate-700 mb-1">Kod zaproszenia do ligi</label>
+                <input id="input-reg-invite" name="inviteCode" type="text" required class="form-input" placeholder="Wspólny kod zaproszenia" />
               </div>
               """
             : "";
@@ -31,20 +31,20 @@ public static class AuthView
         return $"""
             <div class="max-w-3xl mx-auto py-4">
               <div class="mb-6 text-center">
-                <h1 class="text-2xl font-extrabold tracking-tight text-slate-900">Join the Four Hills Typer League</h1>
-                <p class="text-sm text-slate-600 mt-1">Sign in to an existing account or register with a username and password.</p>
+                <h1 class="text-2xl font-extrabold tracking-tight text-slate-900">Dołącz do ligi 4HT Typowanie</h1>
+                <p class="text-sm text-slate-600 mt-1">Zaloguj się na istniejące konto albo zarejestruj się za pomocą nazwy użytkownika i hasła.</p>
               </div>
 
               {errorBanner}
 
               <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <section aria-labelledby="heading-login" class="surface-card p-6 {(activeMode == "login" ? "ring-1 ring-slate-900/10" : "")}">
-                  <h2 id="heading-login" class="text-base font-bold text-slate-900 mb-1">Sign In</h2>
-                  <p class="text-xs text-slate-500 mb-5">Already registered? Enter your credentials below.</p>
+                  <h2 id="heading-login" class="text-base font-bold text-slate-900 mb-1">Logowanie</h2>
+                  <p class="text-xs text-slate-500 mb-5">Masz już konto? Wprowadź dane poniżej.</p>
 
                   <form method="post" action="/auth/login" class="space-y-4">
                     <div>
-                      <label for="input-login-username" class="block text-xs font-bold text-slate-700 mb-1">Username</label>
+                      <label for="input-login-username" class="block text-xs font-bold text-slate-700 mb-1">Nazwa użytkownika</label>
                       <input id="input-login-username"
                              name="username"
                              type="text"
@@ -55,7 +55,7 @@ public static class AuthView
                              placeholder="e.g. kamil" />
                     </div>
                     <div>
-                      <label for="input-login-password" class="block text-xs font-bold text-slate-700 mb-1">Password</label>
+                      <label for="input-login-password" class="block text-xs font-bold text-slate-700 mb-1">Hasło</label>
                       <input id="input-login-password"
                              name="password"
                              type="password"
@@ -65,18 +65,18 @@ public static class AuthView
                              placeholder="••••••••" />
                     </div>
                     <button id="btn-login-submit" type="submit" class="btn-primary w-full py-2.5 text-sm">
-                      Sign In
+                      Zaloguj się
                     </button>
                   </form>
                 </section>
 
                 <section aria-labelledby="heading-register" class="surface-card p-6 {(activeMode == "register" ? "ring-1 ring-sky-600/30" : "")}">
-                  <h2 id="heading-register" class="text-base font-bold text-slate-900 mb-1">Create Account</h2>
-                  <p class="text-xs text-slate-500 mb-5">New to the league? Pick a username to start predicting.</p>
+                  <h2 id="heading-register" class="text-base font-bold text-slate-900 mb-1">Utwórz konto</h2>
+                  <p class="text-xs text-slate-500 mb-5">Nowa osoba w lidze? Wybierz nazwę użytkownika i zacznij typować.</p>
 
                   <form method="post" action="/auth/register" class="space-y-4">
                     <div>
-                      <label for="input-reg-username" class="block text-xs font-bold text-slate-700 mb-1">Username</label>
+                      <label for="input-reg-username" class="block text-xs font-bold text-slate-700 mb-1">Nazwa użytkownika</label>
                       <input id="input-reg-username"
                              name="username"
                              type="text"
@@ -87,20 +87,20 @@ public static class AuthView
                              autocomplete="username"
                              value="{(activeMode == "register" ? H(prefillUsername) : "")}"
                              class="form-input"
-                             placeholder="Letters, numbers, _ or -" />
+                             placeholder="Litery, cyfry, _ lub -" />
                     </div>
                     <div>
-                      <label for="input-reg-display" class="block text-xs font-bold text-slate-700 mb-1">Display Name</label>
+                      <label for="input-reg-display" class="block text-xs font-bold text-slate-700 mb-1">Nazwa wyświetlana</label>
                       <input id="input-reg-display"
                              name="displayName"
                              type="text"
                              maxlength="32"
                              value="{(activeMode == "register" ? H(prefillDisplayName) : "")}"
                              class="form-input"
-                             placeholder="Shown on standings (optional)" />
+                             placeholder="Widoczna w klasyfikacji (opcjonalnie)" />
                     </div>
                     <div>
-                      <label for="input-reg-password" class="block text-xs font-bold text-slate-700 mb-1">Password</label>
+                      <label for="input-reg-password" class="block text-xs font-bold text-slate-700 mb-1">Hasło</label>
                       <input id="input-reg-password"
                              name="password"
                              type="password"
@@ -108,11 +108,11 @@ public static class AuthView
                              minlength="6"
                              autocomplete="new-password"
                              class="form-input"
-                             placeholder="At least 6 characters" />
+                             placeholder="Co najmniej 6 znaków" />
                     </div>
                     {inviteInput}
                     <button id="btn-register-submit" type="submit" class="btn-secondary w-full py-2.5 text-sm font-bold text-slate-900">
-                      Create Account &amp; Enter League
+                      Utwórz konto i dołącz do ligi
                     </button>
                   </form>
                 </section>
