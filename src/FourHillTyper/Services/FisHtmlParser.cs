@@ -8,8 +8,22 @@ namespace FourHillTyper.Services;
 public sealed record ParsedScheduleItem(
     int FisRaceId,
     DateTimeOffset? StartsAtUtc,
+    DateOnly? RaceDateCet,
     string? FisCodex,
-    bool IsCancelled);
+    bool IsCancelled,
+    string? Gender = null,
+    string? CategoryCode = null,
+    string? DisciplineTitle = null)
+{
+    public bool IsMensIndividualReplacementCandidate =>
+        string.Equals(Gender, "M", StringComparison.OrdinalIgnoreCase) &&
+        (string.Equals(CategoryCode, "WC", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(CategoryCode, "QUA", StringComparison.OrdinalIgnoreCase)) &&
+        !string.IsNullOrWhiteSpace(DisciplineTitle) &&
+        !DisciplineTitle.Contains("Team", StringComparison.OrdinalIgnoreCase) &&
+        !DisciplineTitle.Contains("Mixed", StringComparison.OrdinalIgnoreCase) &&
+        (StartsAtUtc.HasValue || RaceDateCet.HasValue);
+}
 
 public sealed record ParsedRacePage(
     bool HasOfficialResults,
@@ -105,15 +119,25 @@ public static partial class FisHtmlParser
                 continue;
             }
 
-            // Inspect surrounding row container around the first occurrence of this raceId
             if (items.ContainsKey(raceId))
             {
                 continue;
             }
 
-            var start = Math.Max(0, raceLink.Index - 200);
-            var length = Math.Min(html.Length - start, 3200);
-            var chunk = html.Substring(start, length);
+            var rowStart = html.LastIndexOf("<div class=\"table-row", raceLink.Index, StringComparison.OrdinalIgnoreCase);
+            if (rowStart < 0)
+            {
+                rowStart = Math.Max(0, raceLink.Index - 200);
+            }
+
+            var nextRow = html.IndexOf("<div class=\"table-row", raceLink.Index, StringComparison.OrdinalIgnoreCase);
+            var rowEnd = Math.Min(html.Length, rowStart + 12000);
+            if (nextRow > 0 && nextRow < rowEnd)
+            {
+                rowEnd = nextRow;
+            }
+
+            var chunk = html[rowStart..rowEnd];
 
             var isCancelled = chunk.Contains("title=\"Cancelled\"", StringComparison.OrdinalIgnoreCase);
 
@@ -125,13 +149,26 @@ public static partial class FisHtmlParser
             }
 
             DateTimeOffset? startsAtUtc = null;
-            var tzMatch = TimezoneDivRegex().Match(chunk);
-            if (tzMatch.Success)
+            DateOnly? raceDateCet = null;
+
+            foreach (Match tzMatch in TimezoneDivRegex().Matches(chunk))
             {
                 var divTag = tzMatch.Value;
                 var isoAttr = ExtractAttribute(divTag, "data-iso-date");
                 var dateAttr = ExtractAttribute(divTag, "data-date");
                 var timeAttr = ExtractAttribute(divTag, "data-time");
+
+                if (raceDateCet is null &&
+                    !string.IsNullOrWhiteSpace(dateAttr) &&
+                    DateOnly.TryParseExact(dateAttr, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dOnly))
+                {
+                    raceDateCet = dOnly;
+                }
+
+                if (startsAtUtc is not null)
+                {
+                    continue;
+                }
 
                 if (!string.IsNullOrWhiteSpace(isoAttr) &&
                     isoAttr.Contains('T', StringComparison.Ordinal) &&
@@ -155,7 +192,24 @@ public static partial class FisHtmlParser
                 }
             }
 
-            items[raceId] = new ParsedScheduleItem(raceId, startsAtUtc, codex, isCancelled);
+            var genderMatch = BiographyGenderRegex().Match(chunk);
+            var gender = genderMatch.Success ? genderMatch.Groups[1].Value.Trim().ToUpperInvariant() : null;
+
+            var catMatch = ScheduleCategoryRegex().Match(chunk);
+            var categoryCode = catMatch.Success ? catMatch.Groups[1].Value.Trim().ToUpperInvariant() : null;
+
+            var clipMatch = ScheduleClipRegex().Match(chunk);
+            var disciplineTitle = clipMatch.Success ? NormalizeText(clipMatch.Groups[1].Value) : null;
+
+            items[raceId] = new ParsedScheduleItem(
+                raceId,
+                startsAtUtc,
+                raceDateCet,
+                codex,
+                isCancelled,
+                gender,
+                categoryCode,
+                disciplineTitle);
         }
 
         return [.. items.Values];
@@ -256,6 +310,93 @@ public static partial class FisHtmlParser
         return new ParsedRacePage(isOfficial, rankedResults, discoveredAthletes);
     }
 
+    public static IReadOnlyList<AthleteRecord> ParseActiveBiographies(string html, string? filterNation = null)
+    {
+        if (string.IsNullOrWhiteSpace(html))
+        {
+            return [];
+        }
+
+        var normalizedFilter = string.IsNullOrWhiteSpace(filterNation)
+            ? null
+            : filterNation.Trim().ToUpperInvariant();
+
+        var results = new List<AthleteRecord>();
+        var seen = new HashSet<int>();
+
+        foreach (Match rowMatch in TableRowRegex().Matches(html))
+        {
+            var rowHtml = rowMatch.Value;
+
+            var compMatch = CompetitorIdRegex().Match(rowHtml);
+            if (!compMatch.Success || !int.TryParse(compMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var competitorId))
+            {
+                continue;
+            }
+
+            if (!seen.Add(competitorId))
+            {
+                continue;
+            }
+
+            var statusMatch = BiographyStatusRegex().Match(rowHtml);
+            if (!statusMatch.Success)
+            {
+                continue;
+            }
+
+            var statusText = NormalizeText(statusMatch.Groups[1].Value);
+            if (!statusText.StartsWith("Active", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var genderMatch = BiographyGenderRegex().Match(rowHtml);
+            if (!genderMatch.Success || !string.Equals(genderMatch.Groups[1].Value.Trim(), "M", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var nameMatch = BiographyAthleteNameRegex().Match(rowHtml);
+            if (!nameMatch.Success)
+            {
+                continue;
+            }
+
+            var fullName = NormalizeText(nameMatch.Groups[1].Value);
+            if (string.IsNullOrEmpty(fullName))
+            {
+                continue;
+            }
+
+            var nationMatch = NationShortRegex().Match(rowHtml);
+            if (!nationMatch.Success)
+            {
+                continue;
+            }
+
+            var nation = NormalizeText(nationMatch.Groups[1].Value).ToUpperInvariant();
+            if (normalizedFilter is not null && !string.Equals(nation, normalizedFilter, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var fisCodeMatch = BiographyFisCodeRegex().Match(rowHtml);
+            var fisCode = fisCodeMatch.Success ? NormalizeText(fisCodeMatch.Groups[1].Value) : "";
+
+            results.Add(new AthleteRecord(
+                CompetitorId: competitorId,
+                FisCode: fisCode,
+                FullName: fullName,
+                Nation: nation,
+                WorldCupRank: null,
+                WorldCupPoints: 0,
+                InCoreRoster: false));
+        }
+
+        return results;
+    }
+
     private static string? ExtractAttribute(string tag, string attributeName)
     {
         var prefix = attributeName + "=\"";
@@ -310,8 +451,26 @@ public static partial class FisHtmlParser
     [GeneratedRegex(@"results\.html\?sectorcode=JP&(?:amp;)?raceid=(\d+)""[^>]*>\s*(\d{4})\s*</a>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex CodexAnchorRegex();
 
-    [GeneratedRegex(@"<div\s+class=""timezone-date""[^>]*>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<div\s+class=""timezone-(?:date|time)""[^>]*>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex TimezoneDivRegex();
+
+    [GeneratedRegex(@">\s*(WC|QUA)\s*<", RegexOptions.IgnoreCase)]
+    private static partial Regex ScheduleCategoryRegex();
+
+    [GeneratedRegex(@"<div\s+class=""clip"">\s*(.*?)\s*</div>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex ScheduleClipRegex();
+
+    [GeneratedRegex(@"<div\s+class=""clip-xs"">\s*([^<]+?)\s*</div>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex BiographyStatusRegex();
+
+    [GeneratedRegex(@"<div\s+class=""gender__item[^""]*"">\s*([A-Za-z])\s*</div>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex BiographyGenderRegex();
+
+    [GeneratedRegex(@"<div\s+class=""g-lg\s+g-md\s+g-sm\s+g-xs\s+justify-left(?:\s+flex-sm-wrap\s+flex-xs-wrap)?""[^>]*>\s*(.*?)\s*</div>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex BiographyAthleteNameRegex();
+
+    [GeneratedRegex(@"<div\s+class=""clip-xs"">\s*Active[^<]*</div>\s*</div>\s*<div[^>]*>\s*(\d+)\s*</div>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex BiographyFisCodeRegex();
 
     [GeneratedRegex(@"<[^>]+>")]
     private static partial Regex HtmlTagStripRegex();

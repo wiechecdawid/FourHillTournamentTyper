@@ -12,6 +12,15 @@ public static class LeaderboardView
         IReadOnlyList<TournamentEvent> events)
     {
         var officialEvents = events.Count(e => e.Status == EventStatus.Official);
+        var activeEventsCount = events.Count(e => e.Status != EventStatus.Cancelled);
+        var maxPossiblePoints = events
+            .Where(e => e.Status != EventStatus.Cancelled)
+            .Sum(e => e.EventType switch
+            {
+                EventType.Overall => 630,
+                EventType.Competition => 63,
+                _ => 10
+            });
         var hasProvisionalOverall = entries.Any(e => e.ProvisionalOverallPoints > 0) ||
                                     events.Any(e => e.EventType == EventType.Overall && e.Status == EventStatus.Provisional);
 
@@ -24,11 +33,11 @@ public static class LeaderboardView
                 </div>
                 <h1 class="text-2xl font-extrabold tracking-tight text-slate-900">Klasyfikacja ligi</h1>
                 <p class="text-sm text-slate-600 mt-1">
-                  Aktualizowana automatycznie po każdym oficjalnym wyniku kwalifikacji i konkursu FIS ({officialEvents} / {events.Count} oficjalnych zawodów).
+                  Aktualizowana automatycznie po każdym oficjalnym wyniku kwalifikacji i konkursu FIS ({officialEvents} / {activeEventsCount} oficjalnych zawodów).
                 </p>
               </div>
               <div class="font-mono text-xs text-slate-500">
-                Maksymalna możliwa suma Turnieju: <span class="font-bold text-slate-800">922 pkt</span>
+                Maksymalna możliwa suma Turnieju: <span class="font-bold text-slate-800">{maxPossiblePoints} pkt</span>
               </div>
             </div>
             """);

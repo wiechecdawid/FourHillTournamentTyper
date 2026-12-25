@@ -62,15 +62,23 @@ public static class EventDetailView
                 "innsbruck-comp" => "INN",
                 "bischofshofen-quali" => "BIS Q",
                 "bischofshofen-comp" => "BIS",
-                _ => item.Venue
+                _ => (item.HillOrder switch
+                {
+                    1 => "OBE",
+                    2 => "GAP",
+                    3 => "INN",
+                    4 => "BIS",
+                    _ => item.Venue
+                }) + (item.EventType == EventType.Qualification ? " Q+" : " +")
             };
             var active = item.Id == ev.Id;
+            var cancelledStyle = !active && item.Status == EventStatus.Cancelled ? " line-through opacity-70" : "";
             sb.Append($"""
                 <a href="/events/{H(item.Id)}"
                    hx-get="/events/{H(item.Id)}"
                    hx-target="#main-view"
                    hx-push-url="true"
-                   class="px-2.5 py-1 rounded-md font-mono text-[11px] font-semibold transition-colors {(active ? "bg-slate-900 text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100")}">
+                   class="px-2.5 py-1 rounded-md font-mono text-[11px] font-semibold transition-colors {(active ? "bg-slate-900 text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100")}{cancelledStyle}">
                   {H(shortLabel)}
                 </a>
                 """);
@@ -176,16 +184,28 @@ public static class EventDetailView
         int multiplier)
     {
         var dtoList = athletes
-            .Select(a => new PickerAthleteDto(a.CompetitorId, a.FullName, a.Nation, a.WorldCupRank, a.WorldCupPoints))
+            .Select(a => new PickerAthleteDto(a.CompetitorId, a.FullName, a.Nation, a.WorldCupRank, a.WorldCupPoints, a.InCoreRoster))
             .ToList();
         var athletesJson = JsonSerializer.Serialize(dtoList, AppJsonContext.Default.ListPickerAthleteDto)
             .Replace("</", "<\\/", StringComparison.Ordinal);
 
         var initialIdsCsv = string.Join(",", userPicks.OrderBy(p => p.Position).Select(p => p.CompetitorId));
-        var popularNations = new[] { "ALL", "AUT", "GER", "NOR", "SLO", "JPN", "POL", "SUI" };
+        var primaryNations = new[] { "ALL", "AUT", "GER", "NOR", "SLO", "JPN", "POL", "SUI" };
+        var primarySet = new HashSet<string>(primaryNations, StringComparer.Ordinal);
+        var standardSecondaryNations = new[]
+        {
+            "BUL", "CAN", "CZE", "EST", "FIN", "FRA", "ITA", "KAZ", "ROU", "SVK", "TUR", "UKR", "USA"
+        };
 
-        var chipsHtml = string.Join("", popularNations.Select((nat, idx) =>
-            $"""<button type="button" data-nation-filter="{nat}" class="nation-chip {(idx == 0 ? "nation-chip-active" : "")}">{nat}</button>"""));
+        var extraNations = standardSecondaryNations
+            .Concat(athletes.Select(a => a.Nation.Trim().ToUpperInvariant()))
+            .Where(n => n.Length == 3 && !primarySet.Contains(n))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(n => n, StringComparer.Ordinal);
+
+        var allNations = primaryNations.Concat(extraNations);
+        var chipsHtml = string.Join("", allNations.Select((nat, idx) =>
+            $"""<button type="button" data-nation-filter="{H(nat)}" class="nation-chip {(idx == 0 ? "nation-chip-active" : "")}">{H(nat)}</button>"""));
 
         var heading = ev.EventType == EventType.Qualification
             ? "Twój typ zwycięzcy kwalifikacji"

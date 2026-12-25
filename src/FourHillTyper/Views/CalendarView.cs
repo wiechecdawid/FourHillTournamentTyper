@@ -21,7 +21,9 @@ public static class CalendarView
             .ThenBy(e => e.SortOrder)
             .FirstOrDefault();
 
-        var submittedCount = currentUserPicksByEvent.Count(kv => kv.Value.Count > 0);
+        var activeEventsCount = events.Count(e => e.Status != EventStatus.Cancelled);
+        var submittedCount = currentUserPicksByEvent.Count(kv =>
+            kv.Value.Count > 0 && events.Any(e => e.Id == kv.Key && e.Status != EventStatus.Cancelled));
         var officialCount = events.Count(e => e.Status == EventStatus.Official);
 
         var nextBanner = nextUpcoming is not null
@@ -46,7 +48,7 @@ public static class CalendarView
                       {(currentUser is not null ? "Twoje typy" : "Ukończone")}
                     </div>
                     <div class="font-mono font-bold text-base text-slate-900">
-                      {(currentUser is not null ? $"{submittedCount} / {events.Count}" : $"{officialCount} / {events.Count} oficjalnych")}
+                      {(currentUser is not null ? $"{submittedCount} / {activeEventsCount}" : $"{officialCount} / {activeEventsCount} oficjalnych")}
                     </div>
                   </div>
                   <a id="btn-next-deadline"
@@ -117,7 +119,13 @@ public static class CalendarView
 
         foreach (var group in hillGroups)
         {
-            var first = group.First();
+            var hillEvents = group
+                .OrderBy(e => e.StartsAtUtc)
+                .ThenBy(e => e.EventType)
+                .ThenBy(e => e.SortOrder)
+                .ToList();
+            var first = hillEvents[0];
+            var gridCols = hillEvents.Count == 3 ? "md:grid-cols-3" : "md:grid-cols-2";
             sb.Append($"""
                 <div class="surface-card overflow-hidden">
                   <div class="px-5 py-3.5 bg-slate-50/90 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
@@ -136,10 +144,10 @@ public static class CalendarView
                       Zawód FIS #{first.FisEventId} ↗
                     </a>
                   </div>
-                  <div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200/80">
+                  <div class="grid grid-cols-1 {gridCols} gap-px bg-slate-200/80">
                 """);
 
-            foreach (var ev in group.OrderBy(e => e.SortOrder))
+            foreach (var ev in hillEvents)
             {
                 sb.Append(RenderEventCard(
                     ev,
@@ -240,7 +248,7 @@ public static class CalendarView
 
         var containerClass = isFeaturedOverall
             ? "surface-card p-5 sm:p-6 bg-amber-50/20"
-            : "p-5 flex flex-col justify-between";
+            : "bg-white p-5 flex flex-col justify-between";
 
         return $"""
             <article id="event-card-{H(ev.Id)}" class="{containerClass}">

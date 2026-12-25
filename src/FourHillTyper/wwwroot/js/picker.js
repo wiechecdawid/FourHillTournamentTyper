@@ -44,6 +44,21 @@
 
     let activeNation = "ALL";
     let dragSourceIndex = null;
+    const loadedNations = new Set();
+    let loadingNation = null;
+    let nationLoadError = null;
+
+    function sortAthletes() {
+      athletes.sort((a, b) => {
+        const aRanked = a.wcRank !== null && a.wcRank !== undefined;
+        const bRanked = b.wcRank !== null && b.wcRank !== undefined;
+        if (aRanked !== bRanked) return aRanked ? -1 : 1;
+        if (aRanked && a.wcRank !== b.wcRank) return a.wcRank - b.wcRank;
+        const ptsDiff = (b.wcPts || 0) - (a.wcPts || 0);
+        if (ptsDiff !== 0) return ptsDiff;
+        return a.name.localeCompare(b.name, "pl", { sensitivity: "base" });
+      });
+    }
 
     function syncHiddenInput() {
       const compact = slots.filter((id) => id !== null);
@@ -161,41 +176,124 @@
         );
       });
 
+      let html = "";
       if (filtered.length === 0) {
-        rosterContainer.innerHTML = `<div class="p-6 text-center text-sm text-slate-500">Brak skoczków pasujących do filtrów.</div>`;
-        return;
+        html += `<div class="p-6 text-center text-sm text-slate-500">Brak skoczków pasujących do filtrów.</div>`;
+      } else {
+        for (const a of filtered) {
+          const pickedPos = pickedIndexById.get(a.id);
+          const wcText = a.wcRank
+            ? `PŚ #${a.wcRank} · ${a.wcPts} pkt`
+            : a.core !== false
+            ? "Skład PŚ"
+            : "Aktywny FIS";
+          if (pickedPos) {
+            html += `
+              <button type="button"
+                      class="roster-row roster-row-picked"
+                      data-pick-athlete="${a.id}">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="nation-tag">${escapeHtml(a.nation)}</span>
+                  <span class="font-medium text-slate-500 truncate text-sm">${escapeHtml(a.name)}</span>
+                </div>
+                <span class="picked-pill">Wybrano #${pickedPos}</span>
+              </button>`;
+          } else {
+            html += `
+              <button type="button"
+                      class="roster-row"
+                      data-pick-athlete="${a.id}">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="nation-tag">${escapeHtml(a.nation)}</span>
+                  <span class="font-semibold text-slate-800 truncate text-sm">${escapeHtml(a.name)}</span>
+                </div>
+                <span class="font-mono text-xs text-slate-500 shrink-0">${escapeHtml(wcText)}</span>
+              </button>`;
+          }
+        }
       }
 
-      let html = "";
-      for (const a of filtered) {
-        const pickedPos = pickedIndexById.get(a.id);
-        const wcText = a.wcRank ? `PŚ #${a.wcRank} · ${a.wcPts} pkt` : "Skład PŚ";
-        if (pickedPos) {
+      if (activeNation !== "ALL") {
+        if (!loadedNations.has(activeNation)) {
+          const isLoading = loadingNation === activeNation;
+          const errMsg =
+            nationLoadError && nationLoadError.nation === activeNation
+              ? `<div class="text-xs text-rose-600 mb-2">${escapeHtml(nationLoadError.message)}</div>`
+              : "";
           html += `
-            <button type="button"
-                    class="roster-row roster-row-picked"
-                    data-pick-athlete="${a.id}">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <span class="nation-tag">${escapeHtml(a.nation)}</span>
-                <span class="font-medium text-slate-500 truncate text-sm">${escapeHtml(a.name)}</span>
-              </div>
-              <span class="picked-pill">Wybrano #${pickedPos}</span>
-            </button>`;
+            <div class="p-3 bg-slate-50/80 text-center">
+              ${errMsg}
+              <button type="button"
+                      data-load-more-nation="${escapeHtml(activeNation)}"
+                      class="btn-secondary w-full py-2 px-4 text-xs font-bold tracking-wide"
+                      ${isLoading ? "disabled" : ""}>
+                ${isLoading ? `Pobieranie z FIS (${escapeHtml(activeNation)})...` : "WIĘCEJ"}
+              </button>
+            </div>`;
         } else {
-          html += `
-            <button type="button"
-                    class="roster-row"
-                    data-pick-athlete="${a.id}">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <span class="nation-tag">${escapeHtml(a.nation)}</span>
-                <span class="font-semibold text-slate-800 truncate text-sm">${escapeHtml(a.name)}</span>
-              </div>
-              <span class="font-mono text-xs text-slate-500 shrink-0">${escapeHtml(wcText)}</span>
-            </button>`;
+          const nationTotal = athletes.filter((a) => a.nation === activeNation).length;
+          html += `<div class="px-3 py-2.5 bg-slate-50 text-center font-mono text-[11px] text-slate-500">Pełna lista aktywnych skoczków FIS (${escapeHtml(activeNation)}: ${nationTotal})</div>`;
         }
       }
 
       rosterContainer.innerHTML = html;
+    }
+
+    async function loadMoreForNation(nation) {
+      if (!nation || nation === "ALL" || loadingNation === nation) return;
+      loadingNation = nation;
+      nationLoadError = null;
+      const prevScrollTop = rosterContainer ? rosterContainer.scrollTop : 0;
+      renderRoster();
+      if (rosterContainer) rosterContainer.scrollTop = prevScrollTop;
+
+      try {
+        const resp = await fetch(`/athletes/nation/${encodeURIComponent(nation)}`, {
+          headers: { Accept: "application/json" }
+        });
+        let data = null;
+        try {
+          data = await resp.json();
+        } catch (_) {
+          data = null;
+        }
+
+        if (!resp.ok || !data || !Array.isArray(data.athletes)) {
+          const msg =
+            (data && data.error) ||
+            `Nie udało się pobrać listy skoczków (${nation}) z fis-ski.com.`;
+          nationLoadError = { nation, message: msg };
+          return;
+        }
+
+        for (const a of data.athletes) {
+          const existing = athleteMap.get(a.id);
+          if (existing) {
+            existing.name = a.name;
+            existing.nation = a.nation;
+            existing.wcRank = a.wcRank;
+            existing.wcPts = a.wcPts;
+            existing.core = existing.core !== false || a.core !== false;
+          } else {
+            athleteMap.set(a.id, a);
+            athletes.push(a);
+          }
+        }
+
+        sortAthletes();
+        loadedNations.add(nation);
+      } catch (_) {
+        nationLoadError = {
+          nation,
+          message: `Błąd połączenia podczas pobierania listy skoczków (${nation}).`
+        };
+      } finally {
+        if (loadingNation === nation) {
+          loadingNation = null;
+        }
+        renderRoster();
+        if (rosterContainer) rosterContainer.scrollTop = prevScrollTop;
+      }
     }
 
     function pickAthlete(compId) {
@@ -309,6 +407,13 @@
     });
 
     rosterContainer.addEventListener("click", (e) => {
+      const moreBtn = e.target.closest("[data-load-more-nation]");
+      if (moreBtn) {
+        const nat = moreBtn.dataset.loadMoreNation;
+        if (nat) loadMoreForNation(nat);
+        return;
+      }
+
       const btn = e.target.closest("[data-pick-athlete]");
       if (!btn) return;
       const compId = parseInt(btn.dataset.pickAthlete, 10);
@@ -326,6 +431,7 @@
         activeNation = btn.dataset.nationFilter || "ALL";
         nationButtons.forEach((b) => b.classList.toggle("nation-chip-active", b === btn));
         renderRoster();
+        if (rosterContainer) rosterContainer.scrollTop = 0;
       });
     });
 

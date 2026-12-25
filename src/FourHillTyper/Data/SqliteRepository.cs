@@ -70,7 +70,14 @@ public sealed class SqliteRepository
                     nation TEXT NOT NULL,
                     wc_rank INTEGER NULL,
                     wc_points INTEGER NOT NULL DEFAULT 0,
+                    in_core_roster INTEGER NOT NULL DEFAULT 1,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS nation_roster_sync (
+                    nation TEXT PRIMARY KEY,
+                    synced_at TEXT NOT NULL,
+                    active_count INTEGER NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS events (
@@ -89,6 +96,8 @@ public sealed class SqliteRepository
                     status INTEGER NOT NULL DEFAULT 0,
                     last_synced_at TEXT NULL
                 );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_events_fis_race_id ON events(fis_race_id);
 
                 CREATE TABLE IF NOT EXISTS event_results (
                     event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -120,7 +129,33 @@ public sealed class SqliteRepository
             cmd.ExecuteNonQuery();
         }
 
+        EnsureAthletesCoreRosterColumn(conn);
         SeedInitialData(conn);
+    }
+
+    private static void EnsureAthletesCoreRosterColumn(SqliteConnection conn)
+    {
+        var hasColumn = false;
+        using (var pragma = conn.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA table_info(athletes);";
+            using var reader = pragma.ExecuteReader();
+            while (reader.Read())
+            {
+                if (string.Equals(reader.GetString(1), "in_core_roster", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasColumn = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasColumn)
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE athletes ADD COLUMN in_core_roster INTEGER NOT NULL DEFAULT 1;";
+            alter.ExecuteNonQuery();
+        }
     }
 
     private static void SeedInitialData(SqliteConnection conn)
@@ -267,7 +302,11 @@ public sealed class SqliteRepository
             SELECT id, fis_event_id, fis_race_id, fis_codex, event_type, hill_order, sort_order,
                    venue, country, hill_name, title, starts_at_utc, status, last_synced_at
             FROM events
-            ORDER BY sort_order ASC;
+            ORDER BY CASE WHEN event_type = 0 THEN 0 ELSE 1 END ASC,
+                     hill_order ASC,
+                     starts_at_utc ASC,
+                     event_type ASC,
+                     sort_order ASC;
             """;
         using var reader = cmd.ExecuteReader();
         var list = new List<TournamentEvent>();
@@ -295,6 +334,47 @@ public sealed class SqliteRepository
         return reader.Read() ? ReadEvent(reader) : null;
     }
 
+    public bool InsertDiscoveredEvent(TournamentEvent ev)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT OR IGNORE INTO events
+            (id, fis_event_id, fis_race_id, fis_codex, event_type, hill_order, sort_order, venue, country, hill_name, title, starts_at_utc, status, last_synced_at)
+            VALUES ($id, $feid, $frid, $codex, $etype, $horder, $sorder, $venue, $country, $hname, $title, $starts, $status, NULL);
+            """;
+        cmd.Parameters.AddWithValue("$id", ev.Id);
+        cmd.Parameters.AddWithValue("$feid", ev.FisEventId);
+        cmd.Parameters.AddWithValue("$frid", ev.FisRaceId);
+        cmd.Parameters.AddWithValue("$codex", ev.FisCodex);
+        cmd.Parameters.AddWithValue("$etype", (int)ev.EventType);
+        cmd.Parameters.AddWithValue("$horder", ev.HillOrder);
+        cmd.Parameters.AddWithValue("$sorder", ev.SortOrder);
+        cmd.Parameters.AddWithValue("$venue", ev.Venue);
+        cmd.Parameters.AddWithValue("$country", ev.Country);
+        cmd.Parameters.AddWithValue("$hname", ev.HillName);
+        cmd.Parameters.AddWithValue("$title", ev.Title);
+        cmd.Parameters.AddWithValue("$starts", FormatIso(ev.StartsAtUtc));
+        cmd.Parameters.AddWithValue("$status", (int)ev.Status);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public void UpdateEventStatus(string eventId, EventStatus newStatus, DateTimeOffset syncedAtUtc)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE events
+            SET status = $status,
+                last_synced_at = $synced
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$status", (int)newStatus);
+        cmd.Parameters.AddWithValue("$synced", FormatIso(syncedAtUtc));
+        cmd.Parameters.AddWithValue("$id", eventId);
+        cmd.ExecuteNonQuery();
+    }
+
     public void UpdateEventSchedule(int fisRaceId, DateTimeOffset? startsAtUtc, string? fisCodex, bool isCancelled)
     {
         using var conn = OpenConnection();
@@ -307,7 +387,7 @@ public sealed class SqliteRepository
                 UPDATE events
                 SET starts_at_utc = COALESCE($starts, starts_at_utc),
                     fis_codex = CASE WHEN $codex IS NOT NULL AND $codex <> '' THEN $codex ELSE fis_codex END,
-                    status = CASE WHEN $cancelled = 1 THEN 3 ELSE status END
+                    status = CASE WHEN $cancelled = 1 THEN 3 WHEN status = 3 AND $cancelled = 0 THEN 0 ELSE status END
                 WHERE fis_race_id = $rid;
                 """;
             cmd.Parameters.AddWithValue("$starts", startsAtUtc.HasValue ? FormatIso(startsAtUtc.Value) : DBNull.Value);
@@ -350,7 +430,7 @@ public sealed class SqliteRepository
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT competitor_id, fis_code, full_name, nation, wc_rank, wc_points
+            SELECT competitor_id, fis_code, full_name, nation, wc_rank, wc_points, in_core_roster
             FROM athletes
             ORDER BY CASE WHEN wc_rank IS NULL THEN 1 ELSE 0 END ASC,
                      wc_rank ASC,
@@ -361,17 +441,88 @@ public sealed class SqliteRepository
         var list = new List<AthleteRecord>();
         while (reader.Read())
         {
-            list.Add(new AthleteRecord(
-                CompetitorId: reader.GetInt32(0),
-                FisCode: reader.GetString(1),
-                FullName: reader.GetString(2),
-                Nation: reader.GetString(3),
-                WorldCupRank: reader.IsDBNull(4) ? null : reader.GetInt32(4),
-                WorldCupPoints: reader.GetInt32(5)));
+            list.Add(ReadAthlete(reader));
         }
 
         return list;
     }
+
+    public IReadOnlyList<AthleteRecord> GetPickerAthletes(IEnumerable<int>? includeCompetitorIds = null)
+    {
+        var extraIds = includeCompetitorIds is null
+            ? []
+            : includeCompetitorIds.ToHashSet();
+
+        return GetAllAthletes()
+            .Where(a => a.InCoreRoster || extraIds.Contains(a.CompetitorId))
+            .ToList();
+    }
+
+    public IReadOnlyList<AthleteRecord> GetAthletesByNation(string nation)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT competitor_id, fis_code, full_name, nation, wc_rank, wc_points, in_core_roster
+            FROM athletes
+            WHERE UPPER(nation) = UPPER($nat)
+            ORDER BY CASE WHEN wc_rank IS NULL THEN 1 ELSE 0 END ASC,
+                     wc_rank ASC,
+                     wc_points DESC,
+                     full_name COLLATE NOCASE ASC;
+            """;
+        cmd.Parameters.AddWithValue("$nat", nation.Trim());
+        using var reader = cmd.ExecuteReader();
+        var list = new List<AthleteRecord>();
+        while (reader.Read())
+        {
+            list.Add(ReadAthlete(reader));
+        }
+
+        return list;
+    }
+
+    public DateTimeOffset? GetNationRosterSyncTime(string nation)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT synced_at
+            FROM nation_roster_sync
+            WHERE nation = UPPER($nat)
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$nat", nation.Trim());
+        var result = cmd.ExecuteScalar();
+        return result is string text ? ParseIso(text) : null;
+    }
+
+    public void RecordNationRosterSync(string nation, int activeCount, DateTimeOffset syncedAtUtc)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO nation_roster_sync (nation, synced_at, active_count)
+            VALUES (UPPER($nat), $synced, $count)
+            ON CONFLICT(nation) DO UPDATE SET
+                synced_at = excluded.synced_at,
+                active_count = excluded.active_count;
+            """;
+        cmd.Parameters.AddWithValue("$nat", nation.Trim());
+        cmd.Parameters.AddWithValue("$synced", FormatIso(syncedAtUtc));
+        cmd.Parameters.AddWithValue("$count", activeCount);
+        cmd.ExecuteNonQuery();
+    }
+
+    private static AthleteRecord ReadAthlete(SqliteDataReader reader) =>
+        new(
+            CompetitorId: reader.GetInt32(0),
+            FisCode: reader.GetString(1),
+            FullName: reader.GetString(2),
+            Nation: reader.GetString(3),
+            WorldCupRank: reader.IsDBNull(4) ? null : reader.GetInt32(4),
+            WorldCupPoints: reader.GetInt32(5),
+            InCoreRoster: reader.GetInt32(6) != 0);
 
     public void SaveEventResults(
         string eventId,
@@ -657,23 +808,25 @@ public sealed class SqliteRepository
         cmd.Transaction = tx;
         cmd.CommandText = overwriteWcStats
             ? """
-              INSERT INTO athletes (competitor_id, fis_code, full_name, nation, wc_rank, wc_points, updated_at)
-              VALUES ($cid, $code, $name, $nat, $rank, $pts, $upd)
+              INSERT INTO athletes (competitor_id, fis_code, full_name, nation, wc_rank, wc_points, in_core_roster, updated_at)
+              VALUES ($cid, $code, $name, $nat, $rank, $pts, $core, $upd)
               ON CONFLICT(competitor_id) DO UPDATE SET
                   fis_code = CASE WHEN excluded.fis_code <> '' THEN excluded.fis_code ELSE athletes.fis_code END,
                   full_name = excluded.full_name,
                   nation = CASE WHEN excluded.nation <> '' THEN excluded.nation ELSE athletes.nation END,
                   wc_rank = excluded.wc_rank,
                   wc_points = excluded.wc_points,
+                  in_core_roster = MAX(athletes.in_core_roster, excluded.in_core_roster),
                   updated_at = excluded.updated_at;
               """
             : """
-              INSERT INTO athletes (competitor_id, fis_code, full_name, nation, wc_rank, wc_points, updated_at)
-              VALUES ($cid, $code, $name, $nat, $rank, $pts, $upd)
+              INSERT INTO athletes (competitor_id, fis_code, full_name, nation, wc_rank, wc_points, in_core_roster, updated_at)
+              VALUES ($cid, $code, $name, $nat, $rank, $pts, $core, $upd)
               ON CONFLICT(competitor_id) DO UPDATE SET
                   fis_code = CASE WHEN excluded.fis_code <> '' THEN excluded.fis_code ELSE athletes.fis_code END,
                   full_name = excluded.full_name,
                   nation = CASE WHEN excluded.nation <> '' THEN excluded.nation ELSE athletes.nation END,
+                  in_core_roster = MAX(athletes.in_core_roster, excluded.in_core_roster),
                   updated_at = excluded.updated_at;
               """;
         cmd.Parameters.AddWithValue("$cid", athlete.CompetitorId);
@@ -682,6 +835,7 @@ public sealed class SqliteRepository
         cmd.Parameters.AddWithValue("$nat", athlete.Nation);
         cmd.Parameters.AddWithValue("$rank", athlete.WorldCupRank.HasValue ? athlete.WorldCupRank.Value : DBNull.Value);
         cmd.Parameters.AddWithValue("$pts", athlete.WorldCupPoints);
+        cmd.Parameters.AddWithValue("$core", athlete.InCoreRoster ? 1 : 0);
         cmd.Parameters.AddWithValue("$upd", nowIso);
         cmd.ExecuteNonQuery();
     }

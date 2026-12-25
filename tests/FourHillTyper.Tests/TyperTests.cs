@@ -257,4 +257,252 @@ public sealed class TyperTests
             if (File.Exists(tempDb + "-shm")) File.Delete(tempDb + "-shm");
         }
     }
+
+    [Fact]
+    public void FisHtmlParser_ParsesActiveBiographiesStrictlyMaleAndActive()
+    {
+        const string html = """
+            <a class="table-row" href="https://www.fis-ski.com/DB/general/athlete-biography.html?sectorcode=JP&amp;competitorid=220865">
+              <div class="container g-row pl-xs-0_4">
+                <div class="g-lg-3 g-md-4 g-sm-4 g-xs-5 justify-left flex-sm-wrap flex-xs-wrap">
+                  <div class="g-lg g-md g-sm-24 g-xs-24 justify-left"><div class="clip-xs">Active</div></div>
+                  <div class="g-lg g-md g-sm-24 g-xs-24 justify-left">8056</div>
+                </div>
+                <div class="g-lg g-md g-sm g-xs justify-left flex-sm-wrap flex-xs-wrap">AMILKIEWICZ Tymoteusz</div>
+                <div class="g-lg-1 g-md-2 g-sm-3 g-xs-3 justify-left">
+                  <span class="country__name-short">POL</span>
+                </div>
+                <div class="gender"><div class="gender__inner"><div class="gender__item gender__item_m bold">M</div></div></div>
+              </div>
+            </a>
+            <a class="table-row" href="https://www.fis-ski.com/DB/general/athlete-biography.html?sectorcode=JP&amp;competitorid=111111">
+              <div class="container g-row pl-xs-0_4">
+                <div class="g-lg-3 g-md-4 g-sm-4 g-xs-5 justify-left flex-sm-wrap flex-xs-wrap">
+                  <div class="g-lg g-md g-sm-24 g-xs-24 justify-left"><div class="clip-xs">Not Active</div></div>
+                  <div class="g-lg g-md g-sm-24 g-xs-24 justify-left">1234</div>
+                </div>
+                <div class="g-lg g-md g-sm g-xs justify-left flex-sm-wrap flex-xs-wrap">RETIRED Jumper</div>
+                <div class="g-lg-1 g-md-2 g-sm-3 g-xs-3 justify-left">
+                  <span class="country__name-short">POL</span>
+                </div>
+                <div class="gender"><div class="gender__inner"><div class="gender__item gender__item_m bold">M</div></div></div>
+              </div>
+            </a>
+            <a class="table-row" href="https://www.fis-ski.com/DB/general/athlete-biography.html?sectorcode=JP&amp;competitorid=222222">
+              <div class="container g-row pl-xs-0_4">
+                <div class="g-lg-3 g-md-4 g-sm-4 g-xs-5 justify-left flex-sm-wrap flex-xs-wrap">
+                  <div class="g-lg g-md g-sm-24 g-xs-24 justify-left"><div class="clip-xs">Active</div></div>
+                  <div class="g-lg g-md g-sm-24 g-xs-24 justify-left">5678</div>
+                </div>
+                <div class="g-lg g-md g-sm g-xs justify-left flex-sm-wrap flex-xs-wrap">FEMALE Jumper</div>
+                <div class="g-lg-1 g-md-2 g-sm-3 g-xs-3 justify-left">
+                  <span class="country__name-short">POL</span>
+                </div>
+                <div class="gender"><div class="gender__inner"><div class="gender__item gender__item_w bold">W</div></div></div>
+              </div>
+            </a>
+            <a class="table-row" href="https://www.fis-ski.com/DB/general/athlete-biography.html?sectorcode=JP&amp;competitorid=333333">
+              <div class="container g-row pl-xs-0_4">
+                <div class="g-lg-3 g-md-4 g-sm-4 g-xs-5 justify-left flex-sm-wrap flex-xs-wrap">
+                  <div class="g-lg g-md g-sm-24 g-xs-24 justify-left"><div class="clip-xs">Active</div></div>
+                  <div class="g-lg g-md g-sm-24 g-xs-24 justify-left">9999</div>
+                </div>
+                <div class="g-lg g-md g-sm g-xs justify-left flex-sm-wrap flex-xs-wrap">OTHER Nation</div>
+                <div class="g-lg-1 g-md-2 g-sm-3 g-xs-3 justify-left">
+                  <span class="country__name-short">GER</span>
+                </div>
+                <div class="gender"><div class="gender__inner"><div class="gender__item gender__item_m bold">M</div></div></div>
+              </div>
+            </a>
+            """;
+
+        var parsed = FisHtmlParser.ParseActiveBiographies(html, "POL");
+        Assert.Single(parsed);
+        Assert.Equal(220865, parsed[0].CompetitorId);
+        Assert.Equal("8056", parsed[0].FisCode);
+        Assert.Equal("AMILKIEWICZ Tymoteusz", parsed[0].FullName);
+        Assert.Equal("POL", parsed[0].Nation);
+        Assert.False(parsed[0].InCoreRoster);
+        Assert.Null(parsed[0].WorldCupRank);
+        Assert.Equal(0, parsed[0].WorldCupPoints);
+    }
+
+    [Fact]
+    public void SqliteRepository_SeparatesCoreAndExtendedAthletesAndSavesPredictions()
+    {
+        var tempDb = Path.Combine(Path.GetTempPath(), $"typer_ext_test_{Guid.NewGuid():N}.db");
+        try
+        {
+            var repo = new SqliteRepository(tempDb);
+            repo.Initialize();
+
+            // Upsert a core WC jumper and verify re-upserting with InCoreRoster=false keeps core flag and WC stats
+            var corePol = new AthleteRecord(239625, "8585", "TOMASIAK Kacper", "POL", 14, 202, InCoreRoster: true);
+            var extExistingPol = new AthleteRecord(239625, "8585", "TOMASIAK Kacper", "POL", null, 0, InCoreRoster: false);
+            var extNewPol = new AthleteRecord(220865, "8056", "AMILKIEWICZ Tymoteusz", "POL", null, 0, InCoreRoster: false);
+            repo.UpsertAthletes([corePol], overwriteWcStats: true);
+            repo.UpsertAthletes([extExistingPol, extNewPol], overwriteWcStats: false);
+
+            var polAll = repo.GetAthletesByNation("pol");
+            Assert.Contains(polAll, a => a.CompetitorId == 239625 && a.InCoreRoster && a.WorldCupRank == 14 && a.WorldCupPoints == 202);
+            Assert.Contains(polAll, a => a.CompetitorId == 220865 && !a.InCoreRoster);
+
+            // Default picker excludes extended athlete unless explicitly included
+            var defaultPicker = repo.GetPickerAthletes();
+            Assert.DoesNotContain(defaultPicker, a => a.CompetitorId == 220865);
+
+            var pickerWithPicked = repo.GetPickerAthletes([220865]);
+            Assert.Contains(pickerWithPicked, a => a.CompetitorId == 220865);
+
+            // Nation sync timestamp round-trip
+            Assert.Null(repo.GetNationRosterSyncTime("POL"));
+            var syncTime = new DateTimeOffset(2026, 12, 25, 8, 0, 0, TimeSpan.Zero);
+            repo.RecordNationRosterSync("POL", 60, syncTime);
+            Assert.Equal(syncTime, repo.GetNationRosterSyncTime("pol"));
+
+            // Saving a qualification prediction with an extended athlete works
+            var user = repo.CreateUser("tester", "Tester", PasswordHasher.HashPassword("secret123"));
+            Assert.NotNull(user);
+            repo.SaveUserPredictions(user!.Id, "oberstdorf-quali", [220865], DateTimeOffset.UtcNow);
+            var saved = repo.GetUserPredictions(user.Id, "oberstdorf-quali");
+            Assert.Single(saved);
+            Assert.Equal(220865, saved[0].CompetitorId);
+        }
+        finally
+        {
+            if (File.Exists(tempDb)) File.Delete(tempDb);
+            if (File.Exists(tempDb + "-wal")) File.Delete(tempDb + "-wal");
+            if (File.Exists(tempDb + "-shm")) File.Delete(tempDb + "-shm");
+        }
+    }
+
+    [Fact]
+    public void FisHtmlParser_ParseEventSchedule_ExtractsGenderCategoryAndFiltersWomenAndTeam()
+    {
+        const string html = """
+            <div class="table-row">
+              <a href="https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&amp;raceid=7842">
+                <span class="status__item" title="Not cancelled">C</span>
+              </a>
+              <div class="timezone-date" data-date="2027-01-05" data-time="14:00" data-timezone="Europe/Vienna" data-iso-date="2027-01-05T14:00:00+01:00"></div>
+              <a href="https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&amp;raceid=7842">0338</a>
+              <div class="clip">Individual Large Hill</div>
+              <div>WC</div>
+              <div class="gender__item gender__item_l">W</div>
+            </div>
+            <div class="table-row">
+              <a href="https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&amp;raceid=8105">
+                <span class="status__item" title="Not cancelled">C</span>
+              </a>
+              <div class="timezone-date" data-date="2027-01-05" data-time="" data-timezone="Europe/Vienna" data-iso-date=""></div>
+              <div class="timezone-time" data-date="2027-01-05" data-time="16:30" data-timezone="Europe/Vienna" data-iso-date="2027-01-05T16:30:00+01:00"></div>
+              <a href="https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&amp;raceid=8105">0999</a>
+              <div class="clip">Individual Large Hill</div>
+              <div>WC</div>
+              <div class="gender__item gender__item_m">M</div>
+            </div>
+            <div class="table-row">
+              <a href="https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&amp;raceid=8106">
+                <span class="status__item" title="Not cancelled">C</span>
+              </a>
+              <div class="timezone-date" data-date="2027-01-05" data-time="17:00" data-timezone="Europe/Vienna" data-iso-date="2027-01-05T17:00:00+01:00"></div>
+              <a href="https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&amp;raceid=8106">1000</a>
+              <div class="clip">Team Large Hill</div>
+              <div>WC</div>
+              <div class="gender__item gender__item_m">M</div>
+            </div>
+            <div class="table-row">
+              <a href="https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&amp;raceid=7839">
+                <span class="status__item" title="Cancelled">C</span>
+              </a>
+              <div class="timezone-date" data-date="2027-01-03" data-time="16:30" data-timezone="Europe/Vienna" data-iso-date="2027-01-03T16:30:00+01:00"></div>
+              <a href="https://www.fis-ski.com/DB/general/results.html?sectorcode=JP&amp;raceid=7839">0025</a>
+              <div class="clip">Individual Large Hill</div>
+              <div>WC</div>
+              <div class="gender__item gender__item_m">M</div>
+            </div>
+            """;
+
+        var items = FisHtmlParser.ParseEventSchedule(html).ToDictionary(i => i.FisRaceId);
+        Assert.Equal(4, items.Count);
+
+        Assert.False(items[7842].IsMensIndividualReplacementCandidate); // Women's
+        Assert.True(items[8105].IsMensIndividualReplacementCandidate);  // Men's Individual WC
+        Assert.Equal(CentralEuropeanTime.FromLocalCet(2027, 1, 5, 16, 30), items[8105].StartsAtUtc);
+        Assert.Equal(new DateOnly(2027, 1, 5), items[8105].RaceDateCet);
+        Assert.False(items[8106].IsMensIndividualReplacementCandidate); // Team event
+        Assert.True(items[7839].IsCancelled);
+    }
+
+    [Fact]
+    public void WeatherScenarios_PostponementCancellationReplacementAndOverallFinalization()
+    {
+        var tempDb = Path.Combine(Path.GetTempPath(), $"typer_weather_test_{Guid.NewGuid():N}.db");
+        try
+        {
+            var repo = new SqliteRepository(tempDb);
+            repo.Initialize();
+
+            // 1a. Date-only postponement of Oberstdorf quali (keeps 17:45 CET) also shifts overall deadline
+            FisSyncService.SyncHillScheduleItems(repo, 63030, [
+                new ParsedScheduleItem(7828, null, new DateOnly(2026, 12, 29), "0328", false, "M", "QUA", "Individual Large Hill Qualification")
+            ]);
+            var shiftedTime = CentralEuropeanTime.FromLocalCet(2026, 12, 29, 17, 45);
+            Assert.Equal(shiftedTime, repo.GetEventById("oberstdorf-quali")!.StartsAtUtc);
+            Assert.Equal(shiftedTime, repo.GetEventById("overall")!.StartsAtUtc);
+
+            // 1b. Full timestamp postponement updates exact hour/minute too
+            var newExactTime = CentralEuropeanTime.FromLocalCet(2026, 12, 29, 13, 30);
+            FisSyncService.SyncHillScheduleItems(repo, 63030, [
+                new ParsedScheduleItem(7828, newExactTime, new DateOnly(2026, 12, 29), "0328", false, "M", "QUA", "Individual Large Hill Qualification")
+            ]);
+            Assert.Equal(newExactTime, repo.GetEventById("oberstdorf-quali")!.StartsAtUtc);
+            Assert.Equal(newExactTime, repo.GetEventById("overall")!.StartsAtUtc);
+
+            // 2. Cancel Innsbruck competition (7839)
+            FisSyncService.SyncHillScheduleItems(repo, 63032, [
+                new ParsedScheduleItem(7839, null, new DateOnly(2027, 1, 3), "0025", true, "M", "WC", "Individual Large Hill")
+            ]);
+            Assert.Equal(EventStatus.Cancelled, repo.GetEventById("innsbruck-comp")!.Status);
+
+            // 3. Bischofshofen gets Women's race (ignored) + Men's replacement competition (8105) on Jan 5 16:30 CET
+            var added = FisSyncService.SyncHillScheduleItems(repo, 63033, [
+                new ParsedScheduleItem(7842, CentralEuropeanTime.FromLocalCet(2027, 1, 5, 14, 0), new DateOnly(2027, 1, 5), "0338", false, "W", "WC", "Individual Large Hill"),
+                new ParsedScheduleItem(8105, CentralEuropeanTime.FromLocalCet(2027, 1, 5, 16, 30), new DateOnly(2027, 1, 5), "0999", false, "M", "WC", "Individual Large Hill")
+            ]);
+            Assert.Equal(1, added);
+
+            var all = repo.GetAllEvents();
+            Assert.Equal(10, all.Count);
+            var replacement = repo.GetEventById("bischofshofen-comp-8105");
+            Assert.NotNull(replacement);
+            Assert.Equal("Bischofshofen · Konkurs dodatkowy HS142", replacement!.Title);
+            Assert.Equal(EventType.Competition, replacement.EventType);
+
+            // Replacement on Jan 5 16:30 appears chronologically before Jan 6 bischofshofen-comp
+            var bisEvents = all.Where(e => e.HillOrder == 4).ToList();
+            Assert.Equal(3, bisEvents.Count);
+            Assert.Equal("bischofshofen-comp-8105", bisEvents[0].Id);
+            Assert.Equal("bischofshofen-quali", bisEvents[1].Id);
+            Assert.Equal("bischofshofen-comp", bisEvents[2].Id);
+
+            // 4. Overall finalization requires every Competition (including replacement) to be Official or Cancelled, even if bischofshofen-comp is Cancelled
+            var now = DateTimeOffset.UtcNow;
+            repo.UpdateEventStatus("oberstdorf-comp", EventStatus.Official, now);
+            repo.UpdateEventStatus("gapa-comp", EventStatus.Official, now);
+            Assert.False(FisSyncService.IsTournamentComplete(repo.GetAllEvents()));
+
+            repo.UpdateEventStatus("bischofshofen-comp", EventStatus.Cancelled, now);
+            Assert.False(FisSyncService.IsTournamentComplete(repo.GetAllEvents())); // replacement still Upcoming
+
+            repo.UpdateEventStatus("bischofshofen-comp-8105", EventStatus.Official, now);
+            Assert.True(FisSyncService.IsTournamentComplete(repo.GetAllEvents()));
+        }
+        finally
+        {
+            if (File.Exists(tempDb)) File.Delete(tempDb);
+            if (File.Exists(tempDb + "-wal")) File.Delete(tempDb + "-wal");
+            if (File.Exists(tempDb + "-shm")) File.Delete(tempDb + "-shm");
+        }
+    }
 }

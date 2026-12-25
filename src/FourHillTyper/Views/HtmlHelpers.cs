@@ -8,7 +8,14 @@ public sealed record PickerAthleteDto(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("nation")] string Nation,
     [property: JsonPropertyName("wcRank")] int? WcRank,
-    [property: JsonPropertyName("wcPts")] int WcPts);
+    [property: JsonPropertyName("wcPts")] int WcPts,
+    [property: JsonPropertyName("core")] bool Core = true);
+
+public sealed record NationAthletesResponse(
+    [property: JsonPropertyName("nation")] string Nation,
+    [property: JsonPropertyName("count")] int Count,
+    [property: JsonPropertyName("athletes")] List<PickerAthleteDto> Athletes,
+    [property: JsonPropertyName("error")] string? Error = null);
 
 public sealed record HealthResponse(
     [property: JsonPropertyName("status")] string Status,
@@ -16,6 +23,7 @@ public sealed record HealthResponse(
     [property: JsonPropertyName("athletes")] int Athletes);
 
 [JsonSerializable(typeof(List<PickerAthleteDto>))]
+[JsonSerializable(typeof(NationAthletesResponse))]
 [JsonSerializable(typeof(HealthResponse))]
 public partial class AppJsonContext : JsonSerializerContext;
 

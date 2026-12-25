@@ -145,6 +145,11 @@ public static class ScoringEngine
         IReadOnlyDictionary<string, List<EventResultRow>> resultsByEvent,
         IReadOnlyList<PredictionEntry> allPredictions)
     {
+        var activeEventIds = events
+            .Where(e => e.Status != EventStatus.Cancelled)
+            .Select(e => e.Id)
+            .ToHashSet(StringComparer.Ordinal);
+
         var picksByUserAndEvent = new Dictionary<(long UserId, string EventId), List<PredictionEntry>>();
         var submittedEventsByUser = new Dictionary<long, HashSet<string>>();
 
@@ -158,6 +163,11 @@ public static class ScoringEngine
             }
 
             list.Add(p);
+
+            if (!activeEventIds.Contains(p.EventId))
+            {
+                continue;
+            }
 
             if (!submittedEventsByUser.TryGetValue(p.UserId, out var set))
             {

@@ -28,7 +28,8 @@ public sealed record AthleteRecord(
     string FullName,
     string Nation,
     int? WorldCupRank,
-    int WorldCupPoints);
+    int WorldCupPoints,
+    bool InCoreRoster = true);
 
 public sealed record TournamentEvent(
     string Id,

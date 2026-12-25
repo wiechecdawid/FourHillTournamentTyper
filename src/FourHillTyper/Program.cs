@@ -201,8 +201,8 @@ app.MapGet("/events/{id}", (HttpContext ctx, SqliteRepository repo) =>
 
     var user = ResolveCurrentUser(ctx, repo);
     var allEvents = repo.GetAllEvents();
-    var athletes = repo.GetAllAthletes();
     var userPicks = user is not null ? repo.GetUserPredictions(user.Id, ev.Id) : [];
+    var athletes = repo.GetPickerAthletes(userPicks.Select(p => p.CompetitorId));
     var allEventPicks = repo.GetEventPredictions(ev.Id);
     var allUsers = repo.GetAllUsers();
     var results = repo.GetEventResults(ev.Id);
@@ -290,6 +290,7 @@ app.MapPost("/events/{id}/predict", async (HttpContext ctx, SqliteRepository rep
 
     var allEvents = repo.GetAllEvents();
     var userPicks = repo.GetUserPredictions(user.Id, ev.Id);
+    var pickerAthletes = repo.GetPickerAthletes(userPicks.Select(p => p.CompetitorId));
     var allEventPicks = repo.GetEventPredictions(ev.Id);
     var allUsers = repo.GetAllUsers();
     var results = repo.GetEventResults(ev.Id);
@@ -298,7 +299,7 @@ app.MapPost("/events/{id}/predict", async (HttpContext ctx, SqliteRepository rep
         ev,
         allEvents,
         user,
-        athletes,
+        pickerAthletes,
         userPicks,
         allEventPicks,
         allUsers,
@@ -433,6 +434,36 @@ app.MapPost("/auth/logout", (HttpContext ctx, SqliteRepository repo) =>
     return Task.CompletedTask;
 });
 
+app.MapGet("/athletes/nation/{nation}", async (HttpContext ctx, FisSyncService syncService) =>
+{
+    var rawNation = ctx.Request.RouteValues["nation"]?.ToString() ?? "";
+    var normalized = rawNation.Trim().ToUpperInvariant();
+    ctx.Response.ContentType = "application/json; charset=utf-8";
+
+    if (!NationCodePattern.IsValid(normalized))
+    {
+        ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+        var bad = new NationAthletesResponse(normalized, 0, [], "Nieprawidłowy kod kraju.");
+        await ctx.Response.WriteAsync(JsonSerializer.Serialize(bad, AppJsonContext.Default.NationAthletesResponse));
+        return;
+    }
+
+    var (ok, athletes, error) = await syncService.GetOrFetchActiveNationAthletesAsync(normalized, ctx.RequestAborted);
+    if (!ok)
+    {
+        ctx.Response.StatusCode = StatusCodes.Status502BadGateway;
+        var fail = new NationAthletesResponse(normalized, 0, [], error ?? "Nie udało się pobrać listy skoczków z FIS.");
+        await ctx.Response.WriteAsync(JsonSerializer.Serialize(fail, AppJsonContext.Default.NationAthletesResponse));
+        return;
+    }
+
+    var dtos = athletes
+        .Select(a => new PickerAthleteDto(a.CompetitorId, a.FullName, a.Nation, a.WorldCupRank, a.WorldCupPoints, a.InCoreRoster))
+        .ToList();
+    var payload = new NationAthletesResponse(normalized, dtos.Count, dtos);
+    await ctx.Response.WriteAsync(JsonSerializer.Serialize(payload, AppJsonContext.Default.NationAthletesResponse));
+});
+
 app.MapPost("/fis/sync", async (HttpContext ctx, FisSyncService syncService, SqliteRepository repo) =>
 {
     var (ran, msg) = await syncService.TriggerManualSyncAsync(ctx.RequestAborted);
@@ -450,4 +481,12 @@ internal static partial class UsernamePattern
 
     [GeneratedRegex(@"^[A-Za-z0-9_.-]{2,24}$")]
     private static partial Regex AllowedRegex();
+}
+
+internal static partial class NationCodePattern
+{
+    public static bool IsValid(string input) => CodeRegex().IsMatch(input);
+
+    [GeneratedRegex(@"^[A-Z]{3}$")]
+    private static partial Regex CodeRegex();
 }

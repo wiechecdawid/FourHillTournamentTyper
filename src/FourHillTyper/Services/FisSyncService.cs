@@ -15,6 +15,7 @@ public sealed class FisSyncService : BackgroundService
     private readonly HttpClient _httpClient;
     private readonly ILogger<FisSyncService> _logger;
     private readonly SemaphoreSlim _syncLock = new(1, 1);
+    private readonly SemaphoreSlim _nationSyncLock = new(1, 1);
     private DateTimeOffset _lastManualSyncUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastAthletesSyncUtc = DateTimeOffset.MinValue;
 
@@ -75,6 +76,60 @@ public sealed class FisSyncService : BackgroundService
         return (true, summary);
     }
 
+    public async Task<(bool Ok, IReadOnlyList<AthleteRecord> Athletes, string? ErrorMessage)> GetOrFetchActiveNationAthletesAsync(
+        string nation,
+        CancellationToken ct = default)
+    {
+        var normalized = nation.Trim().ToUpperInvariant();
+        var nowUtc = DateTimeOffset.UtcNow;
+        var cacheTtl = TimeSpan.FromHours(12);
+
+        var lastSync = _repo.GetNationRosterSyncTime(normalized);
+        if (lastSync.HasValue && nowUtc - lastSync.Value < cacheTtl)
+        {
+            return (true, _repo.GetAthletesByNation(normalized), null);
+        }
+
+        if (!await _nationSyncLock.WaitAsync(TimeSpan.FromSeconds(15), ct))
+        {
+            return (false, [], $"Trwa pobieranie listy skoczków ({normalized}) z FIS. Spróbuj ponownie za chwilę.");
+        }
+
+        try
+        {
+            lastSync = _repo.GetNationRosterSyncTime(normalized);
+            if (lastSync.HasValue && DateTimeOffset.UtcNow - lastSync.Value < cacheTtl)
+            {
+                return (true, _repo.GetAthletesByNation(normalized), null);
+            }
+
+            var url = $"https://www.fis-ski.com/DB/ski-jumping/biographies.html?sectorcode=JP&gendercode=M&nationcode={Uri.EscapeDataString(normalized)}&status=O&search=true&limit=2000";
+            var html = await FetchHtmlSafeAsync(url, ct);
+            if (string.IsNullOrEmpty(html))
+            {
+                if (lastSync.HasValue)
+                {
+                    return (true, _repo.GetAthletesByNation(normalized), null);
+                }
+
+                return (false, [], $"Nie udało się pobrać listy skoczków ({normalized}) z fis-ski.com. Spróbuj ponownie za chwilę.");
+            }
+
+            var parsed = FisHtmlParser.ParseActiveBiographies(html, normalized);
+            if (parsed.Count > 0)
+            {
+                _repo.UpsertAthletes(parsed, overwriteWcStats: false);
+            }
+
+            _repo.RecordNationRosterSync(normalized, parsed.Count, DateTimeOffset.UtcNow);
+            return (true, _repo.GetAthletesByNation(normalized), null);
+        }
+        finally
+        {
+            _nationSyncLock.Release();
+        }
+    }
+
     public async Task<string> SyncAllAsync(bool force, CancellationToken ct = default)
     {
         if (!await _syncLock.WaitAsync(TimeSpan.FromSeconds(5), ct))
@@ -122,6 +177,7 @@ public sealed class FisSyncService : BackgroundService
                 .Distinct()
                 .ToList();
 
+            var discoveredEvents = 0;
             foreach (var fisEventId in distinctFisEventIds)
             {
                 var eventUrl = $"https://www.fis-ski.com/DB/general/event-details.html?sectorcode=JP&eventid={fisEventId}&seasoncode=2027";
@@ -131,25 +187,26 @@ public sealed class FisSyncService : BackgroundService
                     continue;
                 }
 
-                foreach (var sched in FisHtmlParser.ParseEventSchedule(eventHtml))
-                {
-                    _repo.UpdateEventSchedule(sched.FisRaceId, sched.StartsAtUtc, sched.FisCodex, sched.IsCancelled);
-                }
+                discoveredEvents += SyncHillScheduleItems(_repo, fisEventId, FisHtmlParser.ParseEventSchedule(eventHtml));
             }
 
-            // Reload events after potential schedule updates, sync individual hills first, then Overall last
+            // Reload events after potential schedule updates/discoveries; sync non-overall races first
             events = _repo.GetAllEvents();
-            var orderedForResults = events
-                .OrderBy(e => e.EventType == EventType.Overall ? 1 : 0)
+            var nonOverallEvents = events
+                .Where(e => e.EventType != EventType.Overall)
+                .OrderBy(e => e.StartsAtUtc)
                 .ThenBy(e => e.SortOrder)
                 .ToList();
 
-            var bischofshofenOfficial = events.Any(e => e.Id == "bischofshofen-comp" && e.Status == EventStatus.Official);
-
-            foreach (var ev in orderedForResults)
+            foreach (var ev in nonOverallEvents)
             {
+                if (ev.Status == EventStatus.Cancelled)
+                {
+                    continue;
+                }
+
                 // Skip already-official single races unless forced
-                if (!force && ev.Status == EventStatus.Official && ev.EventType != EventType.Overall)
+                if (!force && ev.Status == EventStatus.Official)
                 {
                     continue;
                 }
@@ -174,16 +231,7 @@ public sealed class FisSyncService : BackgroundService
 
                 if (parsed.HasOfficialResults)
                 {
-                    if (ev.Id == "bischofshofen-comp")
-                    {
-                        bischofshofenOfficial = true;
-                    }
-
-                    var targetStatus = ev.EventType == EventType.Overall && !bischofshofenOfficial
-                        ? EventStatus.Provisional
-                        : EventStatus.Official;
-
-                    _repo.SaveEventResults(ev.Id, parsed.RankedResults, targetStatus, nowUtc);
+                    _repo.SaveEventResults(ev.Id, parsed.RankedResults, EventStatus.Official, nowUtc);
                     updatedResults++;
                 }
                 else
@@ -192,7 +240,42 @@ public sealed class FisSyncService : BackgroundService
                 }
             }
 
-            var msg = $"Zsynchronizowano z fis-ski.com ({(updatedAthletes > 0 ? $"{updatedAthletes} skoczków PŚ, " : "")}zaktualizowano {updatedResults} tabel wyników).";
+            // Reload events to check tournament completion across all competitions (original + replacement)
+            events = _repo.GetAllEvents();
+            var tournamentComplete = IsTournamentComplete(events);
+            var overallEv = events.FirstOrDefault(e => e.EventType == EventType.Overall);
+            if (overallEv is not null && (force || overallEv.StartsAtUtc - nowUtc <= TimeSpan.FromHours(36) || tournamentComplete))
+            {
+                var overallHtml = await FetchHtmlSafeAsync(overallEv.FisResultsUrl, ct);
+                if (!string.IsNullOrEmpty(overallHtml))
+                {
+                    var parsed = FisHtmlParser.ParseRaceResults(overallHtml);
+                    if (parsed.DiscoveredAthletes.Count > 0)
+                    {
+                        _repo.UpsertAthletes(parsed.DiscoveredAthletes, overwriteWcStats: false);
+                    }
+
+                    if (parsed.HasOfficialResults)
+                    {
+                        var targetStatus = tournamentComplete ? EventStatus.Official : EventStatus.Provisional;
+                        _repo.SaveEventResults(overallEv.Id, parsed.RankedResults, targetStatus, nowUtc);
+                        updatedResults++;
+                    }
+                    else
+                    {
+                        _repo.TouchEventSyncTime(overallEv.Id, nowUtc);
+                    }
+                }
+                else if (tournamentComplete &&
+                         overallEv.Status == EventStatus.Provisional &&
+                         _repo.GetEventResults(overallEv.Id).Count >= 10)
+                {
+                    _repo.UpdateEventStatus(overallEv.Id, EventStatus.Official, nowUtc);
+                }
+            }
+
+            var extraPart = discoveredEvents > 0 ? $"wykryto {discoveredEvents} dod. zawodów, " : "";
+            var msg = $"Zsynchronizowano z fis-ski.com ({(updatedAthletes > 0 ? $"{updatedAthletes} skoczków PŚ, " : "")}{extraPart}zaktualizowano {updatedResults} tabel wyników).";
             _repo.LogSync("OK", msg, nowUtc);
             return msg;
         }
@@ -207,6 +290,110 @@ public sealed class FisSyncService : BackgroundService
         {
             _syncLock.Release();
         }
+    }
+
+    public static bool IsTournamentComplete(IReadOnlyList<TournamentEvent> events)
+    {
+        var competitions = events
+            .Where(e => e.EventType == EventType.Competition)
+            .ToList();
+        return competitions.Count > 0 &&
+               competitions.Any(c => c.Status == EventStatus.Official) &&
+               competitions.All(c => c.Status is EventStatus.Official or EventStatus.Cancelled);
+    }
+
+    public static int SyncHillScheduleItems(
+        SqliteRepository repo,
+        int fisEventId,
+        IReadOnlyList<ParsedScheduleItem> scheduleItems)
+    {
+        var events = repo.GetAllEvents();
+        var byRaceId = events.ToDictionary(e => e.FisRaceId);
+        var hillTemplate = events.FirstOrDefault(e => e.FisEventId == fisEventId && e.HillOrder > 0);
+        var discoveredCount = 0;
+
+        foreach (var sched in scheduleItems)
+        {
+            if (byRaceId.TryGetValue(sched.FisRaceId, out var existing))
+            {
+                DateTimeOffset? resolvedStarts = sched.StartsAtUtc;
+                if (resolvedStarts is null && sched.RaceDateCet.HasValue)
+                {
+                    var existingCet = CentralEuropeanTime.ToCet(existing.StartsAtUtc);
+                    if (DateOnly.FromDateTime(existingCet.DateTime) != sched.RaceDateCet.Value)
+                    {
+                        resolvedStarts = CentralEuropeanTime.FromLocalCet(
+                            sched.RaceDateCet.Value.Year,
+                            sched.RaceDateCet.Value.Month,
+                            sched.RaceDateCet.Value.Day,
+                            existingCet.Hour,
+                            existingCet.Minute);
+                    }
+                }
+
+                repo.UpdateEventSchedule(sched.FisRaceId, resolvedStarts, sched.FisCodex, sched.IsCancelled);
+            }
+            else if (hillTemplate is not null && !sched.IsCancelled && sched.IsMensIndividualReplacementCandidate)
+            {
+                var isQuali = string.Equals(sched.CategoryCode, "QUA", StringComparison.OrdinalIgnoreCase) ||
+                              (sched.DisciplineTitle?.Contains("Qualification", StringComparison.OrdinalIgnoreCase) == true);
+                var eventType = isQuali ? EventType.Qualification : EventType.Competition;
+                var startsAtUtc = sched.StartsAtUtc ?? CentralEuropeanTime.FromLocalCet(
+                    sched.RaceDateCet!.Value.Year,
+                    sched.RaceDateCet.Value.Month,
+                    sched.RaceDateCet.Value.Day,
+                    16,
+                    30);
+
+                var hillSlug = hillTemplate.HillOrder switch
+                {
+                    1 => "oberstdorf",
+                    2 => "gapa",
+                    3 => "innsbruck",
+                    4 => "bischofshofen",
+                    _ => $"hill{hillTemplate.HillOrder}"
+                };
+                var newId = $"{hillSlug}-{(isQuali ? "quali" : "comp")}-{sched.FisRaceId}";
+                var hsTag = hillTemplate.HillName
+                    .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .LastOrDefault(p => p.StartsWith("HS", StringComparison.OrdinalIgnoreCase)) ?? "";
+                var newTitle = isQuali
+                    ? $"{hillTemplate.Venue} · Kwalifikacje dodatkowe"
+                    : string.IsNullOrEmpty(hsTag)
+                        ? $"{hillTemplate.Venue} · Konkurs dodatkowy"
+                        : $"{hillTemplate.Venue} · Konkurs dodatkowy {hsTag}";
+
+                var nextSortOrder = events
+                    .Where(e => e.HillOrder == hillTemplate.HillOrder)
+                    .Select(e => e.SortOrder)
+                    .DefaultIfEmpty(hillTemplate.HillOrder * 2)
+                    .Max() + 1 + discoveredCount;
+
+                var discovered = new TournamentEvent(
+                    Id: newId,
+                    FisEventId: fisEventId,
+                    FisRaceId: sched.FisRaceId,
+                    FisCodex: sched.FisCodex ?? "",
+                    EventType: eventType,
+                    HillOrder: hillTemplate.HillOrder,
+                    SortOrder: nextSortOrder,
+                    Venue: hillTemplate.Venue,
+                    Country: hillTemplate.Country,
+                    HillName: hillTemplate.HillName,
+                    Title: newTitle,
+                    StartsAtUtc: startsAtUtc,
+                    Status: EventStatus.Upcoming,
+                    LastSyncedAtUtc: null);
+
+                if (repo.InsertDiscoveredEvent(discovered))
+                {
+                    byRaceId[sched.FisRaceId] = discovered;
+                    discoveredCount++;
+                }
+            }
+        }
+
+        return discoveredCount;
     }
 
     private TimeSpan GetNextPollDelay(DateTimeOffset nowUtc)
