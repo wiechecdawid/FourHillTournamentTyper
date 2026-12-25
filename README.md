@@ -44,6 +44,36 @@ The app listens on `http://0.0.0.0:8080` and persists the SQLite WAL database in
 
 When either Google Sheet ID is configured, startup automatically reconciles SQLite and the Sheet(s) by comparing per-record UTC timestamps (`updated_at_utc` / `last_synced_at_utc`): a blank database restores completely from the Sheets, and an existing database merges newer records in both directions so both sides match.
 
+## Production Deployment & Disaster Recovery (`e2-micro` + GitHub Actions + Caddy)
+
+The `.github/workflows/ci-cd.yml` pipeline tests, compiles the Tailwind CSS and `.NET 10` Native AOT image on GitHub runners (keeping heavy builds off the 1 GB `e2-micro`), publishes the ~24 MB image to **GHCR**, and deploys over SSH using `docker-compose.prod.yml` + **Caddy (`caddy:2-alpine`)**.
+
+### GitHub Actions Secrets
+
+| Secret | Required | Description |
+| --- | --- | --- |
+| `GCE_HOST` | Yes (to deploy) | Public IP or hostname of the `e2-micro` VM. If unset, CI still tests and publishes to GHCR without failing. |
+| `GCE_USER` | Yes (to deploy) | SSH username on the VM (needs passwordless `sudo` for first-time Docker bootstrap) |
+| `GCE_SSH_KEY` | Yes (to deploy) | Private SSH key matching the VM's authorized key |
+| `GCE_PORT` | No (`22`) | Custom SSH port |
+| `SITE_ADDRESS` | No (`:80`) | Leave empty to serve HTTP by IP on port `80`; set to a domain (e.g. `typer.example.com`) for automatic Let's Encrypt HTTPS |
+| `LEAGUE_INVITE_CODE` | No | Optional shared signup code |
+| `GOOGLE_BACKUP_SHEET_ID` | No | Main shareable backup Sheet ID |
+| `GOOGLE_USERS_SHEET_ID` | No | Private users Sheet ID |
+| `GOOGLE_BACKUP_INTERVAL_MINUTES` | No (`30`) | Periodic full snapshot interval |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | No | Raw or base64 service-account JSON key (leave empty on GCE when the VM uses an attached service account) |
+
+### GCP Firewall & Service Account Notes
+
+- Allow ingress **TCP `80`**, **TCP/UDP `443`** (HTTPS + HTTP/3 via Caddy), and **TCP `22`** (SSH deploy) on the VM.
+- Attach a service account to the `e2-micro` VM (with the Google Sheets scope enabled) and share both Google Sheets with its email as **Editor** (keep the users Sheet private).
+
+### Updates, Rollback & Fresh-VM Recovery
+
+- **Updates:** Push to `main` → tests run → image pushed to `ghcr.io/wiechecdawid/fourhilltournamenttyper:sha-<short>` & `:latest` → VM pulls and restarts in ~3 seconds while keeping the `typer_data` SQLite volume. If `/healthz` fails, the deploy automatically rolls back to the previous image.
+- **Rollback:** Open **Actions → CI/CD → Run workflow** and enter `rollback_tag` (e.g. `sha-1629140`).
+- **Fresh-VM disaster recovery:** Provision a blank Ubuntu/Debian `e2-micro`, update `GCE_HOST`, and trigger **Run workflow**. The deploy job automatically runs `scripts/setup-e2-micro.sh` (creates a 1 GB swapfile + installs Docker), starts Caddy + the app, and startup reconciliation restores all users, password hashes, picks, and FIS results from your Google Sheets.
+
 ## Local Development & Tests
 
 ```bash

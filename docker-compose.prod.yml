@@ -1,0 +1,50 @@
+services:
+  typer:
+    image: ${TYPER_IMAGE:-ghcr.io/wiechecdawid/fourhilltournamenttyper:latest}
+    container_name: four-hill-typer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    expose:
+      - "8080"
+    env_file:
+      - .env
+    environment:
+      - ASPNETCORE_URLS=http://0.0.0.0:8080
+      - TYPER_DB_PATH=/app/data/typer.db
+    volumes:
+      - typer_data:/app/data
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: four-hill-caddy
+    restart: unless-stopped
+    depends_on:
+      - typer
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    env_file:
+      - .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  typer_data:
+  caddy_data:
+  caddy_config:

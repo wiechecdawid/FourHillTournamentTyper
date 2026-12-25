@@ -73,11 +73,14 @@ static void SetSessionCookie(HttpContext ctx, SqliteRepository repo, long userId
     var expires = DateTimeOffset.UtcNow.AddDays(30);
     repo.CreateSession(tokenHash, userId, expires);
 
+    var isHttps = ctx.Request.IsHttps ||
+                  string.Equals(ctx.Request.Headers["X-Forwarded-Proto"], "https", StringComparison.OrdinalIgnoreCase);
+
     ctx.Response.Cookies.Append(SessionCookieName, rawToken, new CookieOptions
     {
         HttpOnly = true,
         SameSite = SameSiteMode.Lax,
-        Secure = ctx.Request.IsHttps,
+        Secure = isHttps,
         Path = "/",
         Expires = expires,
         IsEssential = true

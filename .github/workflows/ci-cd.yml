@@ -1,0 +1,240 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rollback_tag:
+        description: "Optional existing GHCR image tag to deploy/rollback (e.g. sha-1629140). Leave empty to build and deploy current commit."
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Run unit tests
+        run: dotnet test --configuration Release
+
+  build:
+    name: Build & Publish Native AOT Image
+    runs-on: ubuntu-latest
+    needs: test
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.rollback_tag == '' }}
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.meta.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rebuild Tailwind CSS
+        run: bash scripts/build-css.sh
+
+      - name: Compute image metadata
+        id: meta
+        run: |
+          OWNER_LC=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA="${GITHUB_SHA::7}"
+          IMAGE_REPO="ghcr.io/${OWNER_LC}/fourhilltournamenttyper"
+          echo "image_repo=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${IMAGE_REPO}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ steps.meta.outputs.image_repo }}:latest
+            ${{ steps.meta.outputs.image_repo }}:sha-${{ steps.meta.outputs.short_sha }}
+            ${{ steps.meta.outputs.image_repo }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to GCE e2-micro
+    runs-on: ubuntu-latest
+    needs: [test, build]
+    if: ${{ always() && needs.test.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') && github.event_name != 'pull_request' }}
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GCE_HOST: ${{ secrets.GCE_HOST }}
+      GCE_USER: ${{ secrets.GCE_USER }}
+      GCE_PORT: ${{ secrets.GCE_PORT }}
+      GCE_SSH_KEY: ${{ secrets.GCE_SSH_KEY }}
+      ROLLBACK_TAG: ${{ inputs.rollback_tag }}
+      BUILD_IMAGE_REF: ${{ needs.build.outputs.image_ref }}
+      SITE_ADDRESS: ${{ secrets.SITE_ADDRESS }}
+      LEAGUE_INVITE_CODE: ${{ secrets.LEAGUE_INVITE_CODE }}
+      GOOGLE_BACKUP_SHEET_ID: ${{ secrets.GOOGLE_BACKUP_SHEET_ID }}
+      GOOGLE_USERS_SHEET_ID: ${{ secrets.GOOGLE_USERS_SHEET_ID }}
+      GOOGLE_BACKUP_INTERVAL_MINUTES: ${{ secrets.GOOGLE_BACKUP_INTERVAL_MINUTES }}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check deployment target
+        id: guard
+        run: |
+          if [ -z "${GCE_HOST}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "GCE_HOST secret is not set yet; skipping SSH deployment (image is published to GHCR)." >> "$GITHUB_STEP_SUMMARY"
+            echo "GCE_HOST secret is not set yet; skipping SSH deployment."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare .env file
+        if: steps.guard.outputs.ready == 'true'
+        run: |
+          python3 - <<'PY'
+          import base64, os
+
+          owner_lc = os.environ["GITHUB_REPOSITORY_OWNER"].lower()
+          rollback_tag = os.environ.get("ROLLBACK_TAG", "").strip()
+          if rollback_tag:
+              image = f"ghcr.io/{owner_lc}/fourhilltournamenttyper:{rollback_tag}"
+          else:
+              image = os.environ["BUILD_IMAGE_REF"].strip()
+
+          site_address = os.environ.get("SITE_ADDRESS", "").strip() or ":80"
+          interval = os.environ.get("GOOGLE_BACKUP_INTERVAL_MINUTES", "").strip() or "30"
+
+          sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+          if sa_raw.startswith("{"):
+              sa_val = base64.b64encode(sa_raw.encode("utf-8")).decode("ascii")
+          else:
+              sa_val = sa_raw.replace("\n", "").replace("\r", "")
+
+          def clean(v: str) -> str:
+              return v.replace("\n", "").replace("\r", "")
+
+          lines = [
+              f"TYPER_IMAGE={clean(image)}",
+              f"SITE_ADDRESS={clean(site_address)}",
+              f"LEAGUE_INVITE_CODE={clean(os.environ.get('LEAGUE_INVITE_CODE', '').strip())}",
+              f"GOOGLE_BACKUP_SHEET_ID={clean(os.environ.get('GOOGLE_BACKUP_SHEET_ID', '').strip())}",
+              f"GOOGLE_USERS_SHEET_ID={clean(os.environ.get('GOOGLE_USERS_SHEET_ID', '').strip())}",
+              f"GOOGLE_BACKUP_INTERVAL_MINUTES={clean(interval)}",
+              f"GOOGLE_SERVICE_ACCOUNT_JSON={clean(sa_val)}",
+          ]
+
+          env_path = os.path.join(os.environ["RUNNER_TEMP"], ".env")
+          with open(env_path, "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          os.chmod(env_path, 0o600)
+          print(f"Prepared .env for image: {image} (SITE_ADDRESS={site_address})")
+          PY
+
+      - name: Deploy over SSH
+        if: steps.guard.outputs.ready == 'true'
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "${GCE_USER}" ] || [ -z "${GCE_SSH_KEY}" ]; then
+            echo "::error::GCE_USER and GCE_SSH_KEY secrets must be set when GCE_HOST is configured."
+            exit 1
+          fi
+
+          PORT="${GCE_PORT:-22}"
+          KEY_FILE="${RUNNER_TEMP}/id_deploy"
+          printf '%s\n' "${GCE_SSH_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
+          trap 'rm -f "${KEY_FILE}" "${RUNNER_TEMP}/.env"' EXIT
+
+          SSH_OPTS=(-i "${KEY_FILE}" -p "${PORT}" -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15)
+          SCP_OPTS=(-i "${KEY_FILE}" -P "${PORT}" -o StrictHostKeyChecking=accept-new)
+          REMOTE="${GCE_USER}@${GCE_HOST}"
+
+          ssh "${SSH_OPTS[@]}" "${REMOTE}" "sudo mkdir -p /opt/four-hill-typer && sudo chown -R \"\$USER:\$USER\" /opt/four-hill-typer"
+
+          scp "${SCP_OPTS[@]}" \
+            docker-compose.prod.yml \
+            scripts/setup-e2-micro.sh \
+            "${RUNNER_TEMP}/.env" \
+            "${REMOTE}:/opt/four-hill-typer/"
+          scp "${SCP_OPTS[@]}" deploy/Caddyfile "${REMOTE}:/opt/four-hill-typer/Caddyfile"
+
+          ssh "${SSH_OPTS[@]}" "${REMOTE}" "GHCR_ACTOR='${GHCR_ACTOR}' GHCR_TOKEN='${GHCR_TOKEN}' bash -s" <<'REMOTE_SCRIPT'
+          set -euo pipefail
+          cd /opt/four-hill-typer
+          chmod 600 .env
+          chmod +x setup-e2-micro.sh
+
+          if ! command -v docker >/dev/null 2>&1; then
+            echo "Docker missing on target VM; running setup-e2-micro.sh..."
+            sudo bash /opt/four-hill-typer/setup-e2-micro.sh "$USER"
+          fi
+
+          if docker info >/dev/null 2>&1; then
+            DOCKER="docker"
+          else
+            DOCKER="sudo docker"
+          fi
+
+          PREV_IMAGE=$($DOCKER inspect --format='{{.Config.Image}}' four-hill-typer 2>/dev/null || true)
+          echo "Previous image: ${PREV_IMAGE:-<none>}"
+
+          printf '%s' "${GHCR_TOKEN}" | $DOCKER login ghcr.io -u "${GHCR_ACTOR}" --password-stdin
+          $DOCKER compose -f docker-compose.prod.yml pull
+          $DOCKER compose -f docker-compose.prod.yml up -d --remove-orphans
+
+          HEALTHY=0
+          for i in $(seq 1 15); do
+            if HEALTH=$(curl -sf http://127.0.0.1:8080/healthz 2>/dev/null); then
+              echo "Health check passed on attempt ${i}: ${HEALTH}"
+              HEALTHY=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "${HEALTHY}" -eq 1 ]; then
+            $DOCKER image prune -f >/dev/null 2>&1 || true
+            $DOCKER logout ghcr.io >/dev/null 2>&1 || true
+            exit 0
+          fi
+
+          echo "ERROR: Health check failed! Recent container logs:"
+          $DOCKER logs --tail 60 four-hill-typer || true
+          $DOCKER logout ghcr.io >/dev/null 2>&1 || true
+
+          if [ -n "${PREV_IMAGE}" ]; then
+            echo "Rolling back to previous image: ${PREV_IMAGE}"
+            sed -i "s|^TYPER_IMAGE=.*|TYPER_IMAGE=${PREV_IMAGE}|" .env
+            $DOCKER compose -f docker-compose.prod.yml up -d
+          fi
+          exit 1
+          REMOTE_SCRIPT
