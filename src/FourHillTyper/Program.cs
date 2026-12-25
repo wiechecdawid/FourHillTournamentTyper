@@ -34,8 +34,15 @@ var fisHttpClient = new HttpClient
     Timeout = TimeSpan.FromSeconds(20)
 };
 
+var sheetsOptions = GoogleSheetsBackupOptions.FromEnvironment();
+
 builder.Services.AddSingleton(repository);
 builder.Services.AddSingleton(fisHttpClient);
+builder.Services.AddSingleton(sheetsOptions);
+builder.Services.AddSingleton<GoogleAuthTokenProvider>();
+builder.Services.AddSingleton<IGoogleSheetsClient, GoogleSheetsApiClient>();
+builder.Services.AddSingleton<GoogleSheetsBackupService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<GoogleSheetsBackupService>());
 builder.Services.AddSingleton<FisSyncService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FisSyncService>());
 
@@ -229,7 +236,7 @@ app.MapGet("/events/{id}", (HttpContext ctx, SqliteRepository repo) =>
     return WriteHtmlAsync(ctx, full);
 });
 
-app.MapPost("/events/{id}/predict", async (HttpContext ctx, SqliteRepository repo) =>
+app.MapPost("/events/{id}/predict", async (HttpContext ctx, SqliteRepository repo, GoogleSheetsBackupService sheetsBackup) =>
 {
     var eventId = ctx.Request.RouteValues["id"]?.ToString() ?? "";
     var ev = repo.GetEventById(eventId);
@@ -283,6 +290,7 @@ app.MapPost("/events/{id}/predict", async (HttpContext ctx, SqliteRepository rep
         else
         {
             repo.SaveUserPredictions(user.Id, ev.Id, parsedIds, nowUtc);
+            sheetsBackup.ScheduleExport($"predict:{ev.Id}");
             notice = $"Zapisano typ dla {ev.Title}.";
             isError = false;
         }
@@ -365,7 +373,7 @@ app.MapPost("/auth/login", async (HttpContext ctx, SqliteRepository repo) =>
     ctx.Response.Redirect("/");
 });
 
-app.MapPost("/auth/register", async (HttpContext ctx, SqliteRepository repo) =>
+app.MapPost("/auth/register", async (HttpContext ctx, SqliteRepository repo, GoogleSheetsBackupService sheetsBackup) =>
 {
     var form = await ctx.Request.ReadFormAsync();
     var username = form["username"].ToString().Trim();
@@ -406,6 +414,7 @@ app.MapPost("/auth/register", async (HttpContext ctx, SqliteRepository repo) =>
         }
         else
         {
+            sheetsBackup.ScheduleExport($"register:{created.Username}");
             SetSessionCookie(ctx, repo, created.Id);
             ctx.Response.Redirect("/");
             return;
@@ -464,9 +473,14 @@ app.MapGet("/athletes/nation/{nation}", async (HttpContext ctx, FisSyncService s
     await ctx.Response.WriteAsync(JsonSerializer.Serialize(payload, AppJsonContext.Default.NationAthletesResponse));
 });
 
-app.MapPost("/fis/sync", async (HttpContext ctx, FisSyncService syncService, SqliteRepository repo) =>
+app.MapPost("/fis/sync", async (HttpContext ctx, FisSyncService syncService, SqliteRepository repo, GoogleSheetsBackupService sheetsBackup) =>
 {
     var (ran, msg) = await syncService.TriggerManualSyncAsync(ctx.RequestAborted);
+    if (ran)
+    {
+        sheetsBackup.ScheduleExport("manual-fis-sync");
+    }
+
     var user = ResolveCurrentUser(ctx, repo);
     var toast = LayoutView.RenderToast(msg, isError: !ran, includeOob: false);
     var navOob = LayoutView.RenderTopBar("calendar", user, repo.GetLatestSyncStatus(), includeOob: true);

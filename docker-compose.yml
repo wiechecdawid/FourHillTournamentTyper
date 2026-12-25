@@ -12,6 +12,15 @@ services:
       - TYPER_DB_PATH=/app/data/typer.db
       # Optional: set a shared invite code so only invited friends can create accounts
       - LEAGUE_INVITE_CODE=
+      # Optional: Dual Google Sheets backup & startup reconciliation
+      # Main backup sheet (safe to share View-only with players — no password hashes)
+      - GOOGLE_BACKUP_SHEET_ID=
+      # Private users sheet (owner + service account only — stores password hashes)
+      - GOOGLE_USERS_SHEET_ID=
+      - GOOGLE_BACKUP_INTERVAL_MINUTES=30
+      # On GCE e2-micro with a VM service account, leave empty (uses GCE Metadata Server automatically).
+      # Outside GCP, set GOOGLE_SERVICE_ACCOUNT_JSON (raw or base64) or GOOGLE_APPLICATION_CREDENTIALS.
+      - GOOGLE_SERVICE_ACCOUNT_JSON=
     volumes:
       - typer_data:/app/data
     mem_limit: 256m

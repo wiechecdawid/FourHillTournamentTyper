@@ -37,6 +37,12 @@ The app listens on `http://0.0.0.0:8080` and persists the SQLite WAL database in
 | `ASPNETCORE_URLS` | `http://0.0.0.0:8080` | HTTP bind address and port |
 | `TYPER_DB_PATH` | `/app/data/typer.db` | Path to the SQLite database file |
 | `LEAGUE_INVITE_CODE` | *(empty)* | Optional shared code required on the Sign Up form |
+| `GOOGLE_BACKUP_SHEET_ID` | *(empty)* | Optional main Google Sheet ID (safe to share View-only: `Klasyfikacja`, `Typy`, `Wyniki_FIS`, `Wydarzenia`; no password hashes) |
+| `GOOGLE_USERS_SHEET_ID` | *(empty)* | Optional private Google Sheet ID (owner + service account only: `Uzytkownicy` with password hashes) |
+| `GOOGLE_BACKUP_INTERVAL_MINUTES` | `30` | Periodic full snapshot interval (changes also trigger a 20s debounced backup) |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | *(empty)* | Optional raw or base64 service-account JSON key outside GCP (or set `GOOGLE_APPLICATION_CREDENTIALS`). On a Google Cloud `e2-micro` VM, the metadata server token is used automatically with zero keys on disk. |
+
+When either Google Sheet ID is configured, startup automatically reconciles SQLite and the Sheet(s) by comparing per-record UTC timestamps (`updated_at_utc` / `last_synced_at_utc`): a blank database restores completely from the Sheets, and an existing database merges newer records in both directions so both sides match.
 
 ## Local Development & Tests
 

@@ -20,7 +20,11 @@ public sealed record UserRecord(
     string Username,
     string DisplayName,
     string PasswordHash,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? UpdatedAtUtc = null)
+{
+    public DateTimeOffset EffectiveUpdatedAtUtc => UpdatedAtUtc ?? CreatedAtUtc;
+}
 
 public sealed record AthleteRecord(
     int CompetitorId,

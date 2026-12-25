@@ -14,23 +14,43 @@ public sealed class FisSyncService : BackgroundService
     private readonly SqliteRepository _repo;
     private readonly HttpClient _httpClient;
     private readonly ILogger<FisSyncService> _logger;
+    private readonly GoogleSheetsBackupService? _sheetsBackup;
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private readonly SemaphoreSlim _nationSyncLock = new(1, 1);
     private DateTimeOffset _lastManualSyncUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastAthletesSyncUtc = DateTimeOffset.MinValue;
 
-    public FisSyncService(SqliteRepository repo, HttpClient httpClient, ILogger<FisSyncService> logger)
+    public FisSyncService(
+        SqliteRepository repo,
+        HttpClient httpClient,
+        ILogger<FisSyncService> logger,
+        GoogleSheetsBackupService? sheetsBackup = null)
     {
         _repo = repo;
         _httpClient = httpClient;
         _logger = logger;
+        _sheetsBackup = sheetsBackup;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Initial startup sync shortly after boot
+        // Wait for Google Sheets startup reconciliation (capped at 25s) before initial FIS sync
         try
         {
+            if (_sheetsBackup is not null && _sheetsBackup.IsEnabled)
+            {
+                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                waitCts.CancelAfter(TimeSpan.FromSeconds(25));
+                try
+                {
+                    await _sheetsBackup.WaitForStartupReconcileAsync(waitCts.Token);
+                }
+                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning("Timed out waiting for startup Google Sheets reconciliation; proceeding with FIS sync");
+                }
+            }
+
             await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
             await SyncAllAsync(force: true, stoppingToken);
         }
@@ -277,6 +297,11 @@ public sealed class FisSyncService : BackgroundService
             var extraPart = discoveredEvents > 0 ? $"wykryto {discoveredEvents} dod. zawodów, " : "";
             var msg = $"Zsynchronizowano z fis-ski.com ({(updatedAthletes > 0 ? $"{updatedAthletes} skoczków PŚ, " : "")}{extraPart}zaktualizowano {updatedResults} tabel wyników).";
             _repo.LogSync("OK", msg, nowUtc);
+            if (discoveredEvents > 0 || updatedResults > 0)
+            {
+                _sheetsBackup?.ScheduleExport("fis-sync");
+            }
+
             return msg;
         }
         catch (Exception ex)

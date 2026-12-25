@@ -1,6 +1,9 @@
+using System.Security.Cryptography;
+using System.Text;
 using FourHillTyper.Data;
 using FourHillTyper.Models;
 using FourHillTyper.Services;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace FourHillTyper.Tests;
@@ -504,5 +507,284 @@ public sealed class TyperTests
             if (File.Exists(tempDb + "-wal")) File.Delete(tempDb + "-wal");
             if (File.Exists(tempDb + "-shm")) File.Delete(tempDb + "-shm");
         }
+    }
+
+    private sealed class FakeGoogleSheetsClient : IGoogleSheetsClient
+    {
+        public Dictionary<string, Dictionary<string, List<List<string>>>> Sheets { get; } = new(StringComparer.Ordinal);
+
+        public Task EnsureTabsExistAsync(string spreadsheetId, IReadOnlyList<string> requiredTabs, CancellationToken ct)
+        {
+            if (!Sheets.TryGetValue(spreadsheetId, out var tabs))
+            {
+                tabs = new Dictionary<string, List<List<string>>>(StringComparer.Ordinal);
+                Sheets[spreadsheetId] = tabs;
+            }
+
+            foreach (var t in requiredTabs)
+            {
+                tabs.TryAdd(t, []);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task<Dictionary<string, List<List<string>>>> ReadTabsAsync(string spreadsheetId, IReadOnlyList<string> tabTitles, CancellationToken ct)
+        {
+            var result = new Dictionary<string, List<List<string>>>(StringComparer.Ordinal);
+            Sheets.TryGetValue(spreadsheetId, out var tabs);
+            foreach (var t in tabTitles)
+            {
+                result[t] = tabs is not null && tabs.TryGetValue(t, out var rows)
+                    ? rows.Select(r => new List<string>(r)).ToList()
+                    : [];
+            }
+
+            return Task.FromResult(result);
+        }
+
+        public Task WriteTabsAsync(string spreadsheetId, IReadOnlyDictionary<string, List<List<string>>> rowsByTab, CancellationToken ct)
+        {
+            if (!Sheets.TryGetValue(spreadsheetId, out var tabs))
+            {
+                tabs = new Dictionary<string, List<List<string>>>(StringComparer.Ordinal);
+                Sheets[spreadsheetId] = tabs;
+            }
+
+            foreach (var (tab, rows) in rowsByTab)
+            {
+                tabs[tab] = rows.Select(r => new List<string>(r)).ToList();
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private static string TempDbPath(string prefix) =>
+        Path.Combine(Path.GetTempPath(), $"{prefix}_{Guid.NewGuid():N}.db");
+
+    private static void CleanupDb(string path)
+    {
+        if (File.Exists(path)) File.Delete(path);
+        if (File.Exists(path + "-wal")) File.Delete(path + "-wal");
+        if (File.Exists(path + "-shm")) File.Delete(path + "-shm");
+    }
+
+    [Fact]
+    public async Task GoogleSheetsBackup_SeparatesPublicShareableBackupFromPrivateUsersSheet()
+    {
+        var dbPath = TempDbPath("typer_gs_sep");
+        try
+        {
+            var repo = new SqliteRepository(dbPath);
+            repo.Initialize();
+
+            var hash = PasswordHasher.HashPassword("supersecret123");
+            var user = repo.CreateUser("dawid", "Dawid", hash)!;
+            var firstAthleteId = repo.GetAllAthletes()[0].CompetitorId;
+            repo.SaveUserPredictions(user.Id, "oberstdorf-quali", [firstAthleteId], DateTimeOffset.UtcNow);
+
+            var fakeClient = new FakeGoogleSheetsClient();
+            var opts = new GoogleSheetsBackupOptions("main-sheet", "users-sheet", TimeSpan.FromMinutes(30));
+            var service = new GoogleSheetsBackupService(repo, fakeClient, opts, NullLogger<GoogleSheetsBackupService>.Instance);
+
+            await service.ExportNowAsync();
+
+            var mainTabs = fakeClient.Sheets["main-sheet"];
+            Assert.Contains("Klasyfikacja", mainTabs.Keys);
+            Assert.Contains("Typy", mainTabs.Keys);
+            Assert.Contains("Wyniki_FIS", mainTabs.Keys);
+            Assert.Contains("Wydarzenia", mainTabs.Keys);
+            Assert.DoesNotContain("Uzytkownicy", mainTabs.Keys);
+
+            // Ensure no password hash appears anywhere in the shareable backup spreadsheet
+            foreach (var (_, rows) in mainTabs)
+            {
+                foreach (var row in rows)
+                {
+                    Assert.DoesNotContain(row, cell => cell.Contains(hash, StringComparison.Ordinal));
+                }
+            }
+
+            var privateTabs = fakeClient.Sheets["users-sheet"];
+            Assert.Single(privateTabs);
+            Assert.Contains("Uzytkownicy", privateTabs.Keys);
+            Assert.Equal(2, privateTabs["Uzytkownicy"].Count);
+            Assert.Contains(privateTabs["Uzytkownicy"][1], cell => cell == hash);
+        }
+        finally
+        {
+            CleanupDb(dbPath);
+        }
+    }
+
+    [Fact]
+    public async Task GoogleSheetsBackup_FreshDatabaseRestoresCompletelyFromSheets()
+    {
+        var sourceDb = TempDbPath("typer_gs_src");
+        var freshDb = TempDbPath("typer_gs_fresh");
+        try
+        {
+            var srcRepo = new SqliteRepository(sourceDb);
+            srcRepo.Initialize();
+
+            var hash = PasswordHasher.HashPassword("pw123456");
+            var user = srcRepo.CreateUser("ania", "Ania", hash)!;
+
+            // Add an extended ("WIĘCEJ") athlete and a replacement competition
+            var extendedAthlete = new AthleteRecord(999101, "9991", "EXTRA Jumper", "POL", null, 0, InCoreRoster: false);
+            srcRepo.UpsertAthletes([extendedAthlete], overwriteWcStats: false);
+            var replacement = new TournamentEvent(
+                "bischofshofen-comp-8105", 63033, 8105, "0999", EventType.Competition, 4, 10,
+                "Bischofshofen", "AUT", "Paul-Ausserleitner-Schanze HS142",
+                "Bischofshofen · Konkurs dodatkowy HS142",
+                CentralEuropeanTime.FromLocalCet(2027, 1, 5, 16, 30), EventStatus.Upcoming,
+                new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero));
+            srcRepo.InsertDiscoveredEvent(replacement);
+
+            var pickTime = new DateTimeOffset(2026, 12, 27, 15, 30, 0, TimeSpan.Zero);
+            srcRepo.SaveUserPredictions(user.Id, "oberstdorf-quali", [999101], pickTime);
+
+            var resultsTime = new DateTimeOffset(2026, 12, 28, 19, 0, 0, TimeSpan.Zero);
+            var qualiResults = new List<(AthleteRecord Athlete, int Rank, string PointsText)>
+            {
+                (extendedAthlete, 2, "142.5") // 9 pts
+            };
+            srcRepo.SaveEventResults("oberstdorf-quali", qualiResults, EventStatus.Official, resultsTime);
+
+            var fakeClient = new FakeGoogleSheetsClient();
+            var opts = new GoogleSheetsBackupOptions("main-sheet", "users-sheet", TimeSpan.FromMinutes(30));
+            var srcService = new GoogleSheetsBackupService(srcRepo, fakeClient, opts, NullLogger<GoogleSheetsBackupService>.Instance);
+            await srcService.ExportNowAsync();
+
+            // Restore into a completely fresh SQLite DB
+            var freshRepo = new SqliteRepository(freshDb);
+            freshRepo.Initialize();
+            var freshService = new GoogleSheetsBackupService(freshRepo, fakeClient, opts, NullLogger<GoogleSheetsBackupService>.Instance);
+            await freshService.ReconcileAsync();
+
+            var restoredUser = freshRepo.GetUserByUsername("ania");
+            Assert.NotNull(restoredUser);
+            Assert.True(PasswordHasher.VerifyPassword("pw123456", restoredUser!.PasswordHash));
+
+            Assert.NotNull(freshRepo.GetEventById("bischofshofen-comp-8105"));
+            var restoredPicks = freshRepo.GetUserPredictions(restoredUser.Id, "oberstdorf-quali");
+            Assert.Single(restoredPicks);
+            Assert.Equal(999101, restoredPicks[0].CompetitorId);
+            Assert.Equal(pickTime, restoredPicks[0].UpdatedAtUtc);
+
+            var lb = ScoringEngine.BuildLeaderboard(
+                freshRepo.GetAllUsers(),
+                freshRepo.GetAllEvents(),
+                freshRepo.GetAllResultsByEvent(),
+                freshRepo.GetAllPredictions());
+            Assert.Single(lb);
+            Assert.Equal(9, lb[0].OfficialPoints);
+        }
+        finally
+        {
+            CleanupDb(sourceDb);
+            CleanupDb(freshDb);
+        }
+    }
+
+    [Fact]
+    public async Task GoogleSheetsBackup_BidirectionalReconciliation_MergesNewerDataAndEvensUpBothSides()
+    {
+        var remoteDb = TempDbPath("typer_gs_remote");
+        var localDb = TempDbPath("typer_gs_local");
+        try
+        {
+            var t1 = new DateTimeOffset(2026, 12, 26, 10, 0, 0, TimeSpan.Zero);
+            var t2 = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+            var t3 = new DateTimeOffset(2026, 12, 26, 14, 0, 0, TimeSpan.Zero);
+
+            var remoteRepo = new SqliteRepository(remoteDb);
+            remoteRepo.Initialize();
+            var localRepo = new SqliteRepository(localDb);
+            localRepo.Initialize();
+
+            var athletes = remoteRepo.GetAllAthletes().Take(4).ToList();
+            var a1 = athletes[0];
+            var a2 = athletes[1];
+            var a3 = athletes[2];
+            var a4 = athletes[3];
+
+            // Seed Remote (exported to Sheets): UserA newer pick (a2 @ t3), UserB older pick (a1 @ t1), extra UserC, Hill 1 (oberstdorf-quali) newer Official results @ t3
+            var rUserA = remoteRepo.UpsertReconciledUser("userA", "User A", PasswordHasher.HashPassword("pwA12345"), t1, t1);
+            var rUserB = remoteRepo.UpsertReconciledUser("userB", "User B", PasswordHasher.HashPassword("pwB12345"), t1, t1);
+            remoteRepo.UpsertReconciledUser("userC", "User C", PasswordHasher.HashPassword("pwC12345"), t1, t2);
+            remoteRepo.SaveUserPredictions(rUserA.Id, "oberstdorf-quali", [a2.CompetitorId], t3);
+            remoteRepo.SaveUserPredictions(rUserB.Id, "oberstdorf-quali", [a1.CompetitorId], t1);
+            remoteRepo.SaveEventResults("oberstdorf-quali", [(a2, 1, "150.0")], EventStatus.Official, t3);
+
+            var fakeClient = new FakeGoogleSheetsClient();
+            var opts = new GoogleSheetsBackupOptions("main-sheet", "users-sheet", TimeSpan.FromMinutes(30));
+            await new GoogleSheetsBackupService(remoteRepo, fakeClient, opts, NullLogger<GoogleSheetsBackupService>.Instance).ExportNowAsync();
+
+            // Seed Local SQLite: UserA older pick (a1 @ t1), UserB newer pick (a3 @ t3), extra UserD, Hill 2 (gapa-quali) Official results @ t2
+            var lUserA = localRepo.UpsertReconciledUser("userA", "User A", PasswordHasher.HashPassword("pwA12345"), t1, t1);
+            var lUserB = localRepo.UpsertReconciledUser("userB", "User B", PasswordHasher.HashPassword("pwB12345"), t1, t1);
+            localRepo.UpsertReconciledUser("userD", "User D", PasswordHasher.HashPassword("pwD12345"), t1, t2);
+            localRepo.SaveUserPredictions(lUserA.Id, "oberstdorf-quali", [a1.CompetitorId], t1);
+            localRepo.SaveUserPredictions(lUserB.Id, "oberstdorf-quali", [a3.CompetitorId], t3);
+            localRepo.SaveEventResults("oberstdorf-quali", [(a1, 1, "140.0")], EventStatus.Official, t1);
+            localRepo.SaveEventResults("gapa-quali", [(a4, 1, "148.0")], EventStatus.Official, t2);
+
+            var localService = new GoogleSheetsBackupService(localRepo, fakeClient, opts, NullLogger<GoogleSheetsBackupService>.Instance);
+            await localService.ReconcileAsync();
+
+            // Verify SQLite converged to newest state
+            var finalUsers = localRepo.GetAllUsers().Select(u => u.Username).OrderBy(x => x).ToList();
+            Assert.Equal(["userA", "userB", "userC", "userD"], finalUsers);
+
+            var userAPick = localRepo.GetUserPredictions(lUserA.Id, "oberstdorf-quali").Single();
+            var userBPick = localRepo.GetUserPredictions(lUserB.Id, "oberstdorf-quali").Single();
+            Assert.Equal(a2.CompetitorId, userAPick.CompetitorId); // Sheet won (t3 > t1)
+            Assert.Equal(a3.CompetitorId, userBPick.CompetitorId); // Local won (t3 > t1)
+
+            Assert.Equal(a2.CompetitorId, localRepo.GetEventResults("oberstdorf-quali").Single().CompetitorId); // Sheet won (t3 > t1)
+            Assert.Equal(a4.CompetitorId, localRepo.GetEventResults("gapa-quali").Single().CompetitorId);       // Local kept
+
+            // Verify Sheets were updated ("evened up") with UserD, UserB's newer pick, and gapa-quali results
+            var sheetUsers = fakeClient.Sheets["users-sheet"]["Uzytkownicy"].Skip(1).Select(r => r[0]).OrderBy(x => x).ToList();
+            Assert.Equal(["userA", "userB", "userC", "userD"], sheetUsers);
+
+            var sheetPicks = fakeClient.Sheets["main-sheet"]["Typy"].Skip(1).ToList();
+            Assert.Contains(sheetPicks, r => r[2] == "userA" && r[5] == a2.CompetitorId.ToString());
+            Assert.Contains(sheetPicks, r => r[2] == "userB" && r[5] == a3.CompetitorId.ToString());
+
+            var sheetResults = fakeClient.Sheets["main-sheet"]["Wyniki_FIS"].Skip(1).ToList();
+            Assert.Contains(sheetResults, r => r[0] == "oberstdorf-quali" && r[4] == a2.CompetitorId.ToString());
+            Assert.Contains(sheetResults, r => r[0] == "gapa-quali" && r[4] == a4.CompetitorId.ToString());
+        }
+        finally
+        {
+            CleanupDb(remoteDb);
+            CleanupDb(localDb);
+        }
+    }
+
+    [Fact]
+    public void GoogleServiceAccountJwt_CreatesValidRs256SignedAssertion()
+    {
+        using var rsa = RSA.Create(2048);
+        var privateKeyPem = rsa.ExportPkcs8PrivateKeyPem();
+
+        var jwt = GoogleAuthTokenProvider.CreateServiceAccountJwt(
+            "typer@example.iam.gserviceaccount.com",
+            privateKeyPem,
+            "https://oauth2.googleapis.com/token",
+            new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero));
+
+        var parts = jwt.Split('.');
+        Assert.Equal(3, parts.Length);
+
+        var signedData = Encoding.ASCII.GetBytes($"{parts[0]}.{parts[1]}");
+        var sigB64 = parts[2].Replace('-', '+').Replace('_', '/');
+        sigB64 = sigB64.PadRight(sigB64.Length + (4 - sigB64.Length % 4) % 4, '=');
+        var sigBytes = Convert.FromBase64String(sigB64);
+
+        Assert.True(rsa.VerifyData(signedData, sigBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
     }
 }

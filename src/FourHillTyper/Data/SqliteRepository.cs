@@ -53,7 +53,8 @@ public sealed class SqliteRepository
                     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                     display_name TEXT NOT NULL,
                     password_hash TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -130,6 +131,7 @@ public sealed class SqliteRepository
         }
 
         EnsureAthletesCoreRosterColumn(conn);
+        EnsureUsersUpdatedAtColumn(conn);
         SeedInitialData(conn);
     }
 
@@ -156,6 +158,35 @@ public sealed class SqliteRepository
             alter.CommandText = "ALTER TABLE athletes ADD COLUMN in_core_roster INTEGER NOT NULL DEFAULT 1;";
             alter.ExecuteNonQuery();
         }
+    }
+
+    private static void EnsureUsersUpdatedAtColumn(SqliteConnection conn)
+    {
+        var hasColumn = false;
+        using (var pragma = conn.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA table_info(users);";
+            using var reader = pragma.ExecuteReader();
+            while (reader.Read())
+            {
+                if (string.Equals(reader.GetString(1), "updated_at", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasColumn = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasColumn)
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE users ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';";
+            alter.ExecuteNonQuery();
+        }
+
+        using var backfill = conn.CreateCommand();
+        backfill.CommandText = "UPDATE users SET updated_at = created_at WHERE updated_at = '';";
+        backfill.ExecuteNonQuery();
     }
 
     private static void SeedInitialData(SqliteConnection conn)
@@ -212,26 +243,57 @@ public sealed class SqliteRepository
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         var now = DateTimeOffset.UtcNow;
+        var nowIso = FormatIso(now);
         cmd.CommandText = """
-            INSERT INTO users (username, display_name, password_hash, created_at)
-            VALUES ($u, $d, $p, $c)
+            INSERT INTO users (username, display_name, password_hash, created_at, updated_at)
+            VALUES ($u, $d, $p, $c, $upd)
             ON CONFLICT(username) DO NOTHING
-            RETURNING id, username, display_name, password_hash, created_at;
+            RETURNING id, username, display_name, password_hash, created_at, updated_at;
             """;
         cmd.Parameters.AddWithValue("$u", username);
         cmd.Parameters.AddWithValue("$d", displayName);
         cmd.Parameters.AddWithValue("$p", passwordHash);
-        cmd.Parameters.AddWithValue("$c", FormatIso(now));
+        cmd.Parameters.AddWithValue("$c", nowIso);
+        cmd.Parameters.AddWithValue("$upd", nowIso);
 
         using var reader = cmd.ExecuteReader();
         return reader.Read() ? ReadUser(reader) : null;
+    }
+
+    public UserRecord UpsertReconciledUser(
+        string username,
+        string displayName,
+        string passwordHash,
+        DateTimeOffset createdAtUtc,
+        DateTimeOffset updatedAtUtc)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO users (username, display_name, password_hash, created_at, updated_at)
+            VALUES ($u, $d, $p, $c, $upd)
+            ON CONFLICT(username) DO UPDATE SET
+                display_name = excluded.display_name,
+                password_hash = excluded.password_hash,
+                updated_at = excluded.updated_at
+            RETURNING id, username, display_name, password_hash, created_at, updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$u", username);
+        cmd.Parameters.AddWithValue("$d", displayName);
+        cmd.Parameters.AddWithValue("$p", passwordHash);
+        cmd.Parameters.AddWithValue("$c", FormatIso(createdAtUtc));
+        cmd.Parameters.AddWithValue("$upd", FormatIso(updatedAtUtc));
+
+        using var reader = cmd.ExecuteReader();
+        reader.Read();
+        return ReadUser(reader);
     }
 
     public UserRecord? GetUserByUsername(string username)
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT id, username, display_name, password_hash, created_at FROM users WHERE username = $u LIMIT 1;";
+        cmd.CommandText = "SELECT id, username, display_name, password_hash, created_at, updated_at FROM users WHERE username = $u LIMIT 1;";
         cmd.Parameters.AddWithValue("$u", username);
         using var reader = cmd.ExecuteReader();
         return reader.Read() ? ReadUser(reader) : null;
@@ -241,7 +303,7 @@ public sealed class SqliteRepository
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT id, username, display_name, password_hash, created_at FROM users ORDER BY display_name COLLATE NOCASE ASC;";
+        cmd.CommandText = "SELECT id, username, display_name, password_hash, created_at, updated_at FROM users ORDER BY display_name COLLATE NOCASE ASC;";
         using var reader = cmd.ExecuteReader();
         var list = new List<UserRecord>();
         while (reader.Read())
@@ -273,7 +335,7 @@ public sealed class SqliteRepository
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT u.id, u.username, u.display_name, u.password_hash, u.created_at
+            SELECT u.id, u.username, u.display_name, u.password_hash, u.created_at, u.updated_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = $th AND s.expires_at > $now
@@ -357,6 +419,71 @@ public sealed class SqliteRepository
         cmd.Parameters.AddWithValue("$starts", FormatIso(ev.StartsAtUtc));
         cmd.Parameters.AddWithValue("$status", (int)ev.Status);
         return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public void UpsertReconciledEvent(TournamentEvent ev)
+    {
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        string? existingId = null;
+        using (var find = conn.CreateCommand())
+        {
+            find.Transaction = tx;
+            find.CommandText = "SELECT id FROM events WHERE id = $id OR fis_race_id = $rid LIMIT 1;";
+            find.Parameters.AddWithValue("$id", ev.Id);
+            find.Parameters.AddWithValue("$rid", ev.FisRaceId);
+            existingId = find.ExecuteScalar() as string;
+        }
+
+        if (existingId is null)
+        {
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT OR IGNORE INTO events
+                (id, fis_event_id, fis_race_id, fis_codex, event_type, hill_order, sort_order, venue, country, hill_name, title, starts_at_utc, status, last_synced_at)
+                VALUES ($id, $feid, $frid, $codex, $etype, $horder, $sorder, $venue, $country, $hname, $title, $starts, $status, $synced);
+                """;
+            ins.Parameters.AddWithValue("$id", ev.Id);
+            ins.Parameters.AddWithValue("$feid", ev.FisEventId);
+            ins.Parameters.AddWithValue("$frid", ev.FisRaceId);
+            ins.Parameters.AddWithValue("$codex", ev.FisCodex);
+            ins.Parameters.AddWithValue("$etype", (int)ev.EventType);
+            ins.Parameters.AddWithValue("$horder", ev.HillOrder);
+            ins.Parameters.AddWithValue("$sorder", ev.SortOrder);
+            ins.Parameters.AddWithValue("$venue", ev.Venue);
+            ins.Parameters.AddWithValue("$country", ev.Country);
+            ins.Parameters.AddWithValue("$hname", ev.HillName);
+            ins.Parameters.AddWithValue("$title", ev.Title);
+            ins.Parameters.AddWithValue("$starts", FormatIso(ev.StartsAtUtc));
+            ins.Parameters.AddWithValue("$status", (int)ev.Status);
+            ins.Parameters.AddWithValue("$synced", ev.LastSyncedAtUtc.HasValue ? FormatIso(ev.LastSyncedAtUtc.Value) : DBNull.Value);
+            ins.ExecuteNonQuery();
+        }
+        else
+        {
+            using var upd = conn.CreateCommand();
+            upd.Transaction = tx;
+            upd.CommandText = """
+                UPDATE events
+                SET fis_codex = CASE WHEN $codex <> '' THEN $codex ELSE fis_codex END,
+                    title = CASE WHEN $title <> '' THEN $title ELSE title END,
+                    starts_at_utc = $starts,
+                    status = $status,
+                    last_synced_at = $synced
+                WHERE id = $id;
+                """;
+            upd.Parameters.AddWithValue("$id", existingId);
+            upd.Parameters.AddWithValue("$codex", ev.FisCodex);
+            upd.Parameters.AddWithValue("$title", ev.Title);
+            upd.Parameters.AddWithValue("$starts", FormatIso(ev.StartsAtUtc));
+            upd.Parameters.AddWithValue("$status", (int)ev.Status);
+            upd.Parameters.AddWithValue("$synced", ev.LastSyncedAtUtc.HasValue ? FormatIso(ev.LastSyncedAtUtc.Value) : DBNull.Value);
+            upd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
     }
 
     public void UpdateEventStatus(string eventId, EventStatus newStatus, DateTimeOffset syncedAtUtc)
@@ -840,13 +967,19 @@ public sealed class SqliteRepository
         cmd.ExecuteNonQuery();
     }
 
-    private static UserRecord ReadUser(SqliteDataReader reader) =>
-        new(
+    private static UserRecord ReadUser(SqliteDataReader reader)
+    {
+        var created = ParseIso(reader.GetString(4));
+        var updatedRaw = reader.IsDBNull(5) ? "" : reader.GetString(5);
+        var updated = string.IsNullOrEmpty(updatedRaw) ? created : ParseIso(updatedRaw);
+        return new UserRecord(
             Id: reader.GetInt64(0),
             Username: reader.GetString(1),
             DisplayName: reader.GetString(2),
             PasswordHash: reader.GetString(3),
-            CreatedAtUtc: ParseIso(reader.GetString(4)));
+            CreatedAtUtc: created,
+            UpdatedAtUtc: updated);
+    }
 
     private static TournamentEvent ReadEvent(SqliteDataReader reader) =>
         new(
