@@ -29,6 +29,8 @@ RUN dotnet publish src/FourHillTyper/FourHillTyper.csproj \
 FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled AS final
 WORKDIR /app
 
+LABEL org.opencontainers.image.source="https://github.com/wiechecdawid/FourHillTournamentTyper"
+
 COPY --from=build --chown=1654:1654 /app/publish ./
 COPY --from=build --chown=1654:1654 /app/data ./data
 

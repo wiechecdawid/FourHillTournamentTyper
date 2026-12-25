@@ -22,9 +22,9 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
 
@@ -42,7 +42,7 @@ jobs:
     outputs:
       image_ref: ${{ steps.meta.outputs.image_ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Rebuild Tailwind CSS
         run: bash scripts/build-css.sh
@@ -57,22 +57,24 @@ jobs:
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "image_ref=${IMAGE_REPO}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
         if: ${{ github.event_name != 'pull_request' }}
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
+          provenance: false
+          sbom: false
           tags: |
             ${{ steps.meta.outputs.image_repo }}:latest
             ${{ steps.meta.outputs.image_repo }}:sha-${{ steps.meta.outputs.short_sha }}
@@ -87,7 +89,7 @@ jobs:
     if: ${{ always() && needs.test.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') && github.event_name != 'pull_request' }}
     permissions:
       contents: read
-      packages: read
+      packages: write
     env:
       GCE_HOST: ${{ secrets.GCE_HOST }}
       GCE_USER: ${{ secrets.GCE_USER }}
@@ -102,7 +104,7 @@ jobs:
       GOOGLE_BACKUP_INTERVAL_MINUTES: ${{ secrets.GOOGLE_BACKUP_INTERVAL_MINUTES }}
       GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check deployment target
         id: guard
@@ -193,8 +195,8 @@ jobs:
           chmod 600 .env
           chmod +x setup-e2-micro.sh
 
-          if ! command -v docker >/dev/null 2>&1; then
-            echo "Docker missing on target VM; running setup-e2-micro.sh..."
+          if ! command -v docker >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || [ -z "$(swapon --show --noheadings 2>/dev/null || true)" ]; then
+            echo "Running setup-e2-micro.sh..."
             sudo bash /opt/four-hill-typer/setup-e2-micro.sh "$USER"
           fi
 
@@ -204,17 +206,25 @@ jobs:
             DOCKER="sudo docker"
           fi
 
+          dc() {
+            if $DOCKER compose version >/dev/null 2>&1; then
+              $DOCKER compose "$@"
+            else
+              sudo docker-compose "$@"
+            fi
+          }
+
           PREV_IMAGE=$($DOCKER inspect --format='{{.Config.Image}}' four-hill-typer 2>/dev/null || true)
           echo "Previous image: ${PREV_IMAGE:-<none>}"
 
           printf '%s' "${GHCR_TOKEN}" | $DOCKER login ghcr.io -u "${GHCR_ACTOR}" --password-stdin
-          $DOCKER compose -f docker-compose.prod.yml pull
-          $DOCKER compose -f docker-compose.prod.yml up -d --remove-orphans
+          dc -f docker-compose.prod.yml pull
+          dc -f docker-compose.prod.yml up -d --remove-orphans
 
           HEALTHY=0
           for i in $(seq 1 15); do
-            if HEALTH=$(curl -sf http://127.0.0.1:8080/healthz 2>/dev/null); then
-              echo "Health check passed on attempt ${i}: ${HEALTH}"
+            if HEALTH=$(curl -sf http://127.0.0.1:8080/healthz 2>/dev/null) && curl -sf http://127.0.0.1:80/healthz >/dev/null 2>&1; then
+              echo "Health checks passed on attempt ${i}: ${HEALTH}"
               HEALTHY=1
               break
             fi
@@ -229,12 +239,13 @@ jobs:
 
           echo "ERROR: Health check failed! Recent container logs:"
           $DOCKER logs --tail 60 four-hill-typer || true
+          $DOCKER logs --tail 30 four-hill-caddy || true
           $DOCKER logout ghcr.io >/dev/null 2>&1 || true
 
           if [ -n "${PREV_IMAGE}" ]; then
             echo "Rolling back to previous image: ${PREV_IMAGE}"
             sed -i "s|^TYPER_IMAGE=.*|TYPER_IMAGE=${PREV_IMAGE}|" .env
-            $DOCKER compose -f docker-compose.prod.yml up -d
+            dc -f docker-compose.prod.yml up -d
           fi
           exit 1
           REMOTE_SCRIPT
