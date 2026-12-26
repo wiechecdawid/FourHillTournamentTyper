@@ -3,6 +3,7 @@ using System.Text;
 using FourHillTyper.Data;
 using FourHillTyper.Models;
 using FourHillTyper.Services;
+using FourHillTyper.Views;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -786,5 +787,86 @@ public sealed class TyperTests
         var sigBytes = Convert.FromBase64String(sigB64);
 
         Assert.True(rsa.VerifyData(signedData, sigBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+    }
+
+    [Theory]
+    [InlineData("calendar", false)]
+    [InlineData("leaderboard", false)]
+    [InlineData("rules", false)]
+    [InlineData("calendar", true)]
+    [InlineData("leaderboard", true)]
+    [InlineData("rules", true)]
+    public void LayoutView_ShowsLoggedOutToastWhenAnonymousOutsideAuth(string activeTab, bool isHtmx)
+    {
+        var html = LayoutView.RenderPage(
+            pageTitle: "Test",
+            activeTab: activeTab,
+            currentUser: null,
+            latestSync: null,
+            mainHtml: "<div>body</div>",
+            isHtmxRequest: isHtmx);
+
+        Assert.Contains("id=\"toast-logged-out\"", html);
+        Assert.Contains("Jesteś wylogowany.", html);
+        Assert.Contains("Zaloguj się", html);
+        Assert.Contains("href=\"/auth\"", html);
+        if (isHtmx)
+        {
+            Assert.Contains("hx-swap-oob=\"true\"", html);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LayoutView_HidesLoggedOutToastOnAuthPageAndClearsOnHtmx(bool isHtmx)
+    {
+        var html = LayoutView.RenderPage(
+            pageTitle: "Logowanie",
+            activeTab: "auth",
+            currentUser: null,
+            latestSync: null,
+            mainHtml: "<div>auth</div>",
+            isHtmxRequest: isHtmx);
+
+        Assert.DoesNotContain("id=\"toast-logged-out\"", html);
+        Assert.Contains("id=\"toast-container\"", html);
+        if (isHtmx)
+        {
+            Assert.Contains("hx-swap-oob=\"true\"", html);
+            Assert.Contains("<div id=\"toast-container\" hx-swap-oob=\"true\"", html);
+        }
+    }
+
+    [Fact]
+    public void LayoutView_HidesLoggedOutToastWhenAuthenticated()
+    {
+        var user = new UserRecord(1, "tata", "Tata", "hash", DateTimeOffset.UtcNow);
+        var html = LayoutView.RenderPage(
+            pageTitle: "Test",
+            activeTab: "calendar",
+            currentUser: user,
+            latestSync: null,
+            mainHtml: "<div>body</div>",
+            isHtmxRequest: false);
+
+        Assert.DoesNotContain("id=\"toast-logged-out\"", html);
+    }
+
+    [Fact]
+    public void LayoutView_BuildToastContainer_StacksNoticeAndLoggedOutToast()
+    {
+        var html = LayoutView.BuildToastContainer(
+            currentUser: null,
+            activeTab: "calendar",
+            toastMessage: "Zsynchronizowano wyniki FIS.",
+            toastIsError: false,
+            includeOob: false);
+
+        Assert.Contains("Zsynchronizowano wyniki FIS.", html);
+        Assert.Contains("id=\"toast-logged-out\"", html);
+        Assert.Contains("Jesteś wylogowany.", html);
+        Assert.True(html.IndexOf("Zsynchronizowano wyniki FIS.", StringComparison.Ordinal)
+                    < html.IndexOf("id=\"toast-logged-out\"", StringComparison.Ordinal));
     }
 }

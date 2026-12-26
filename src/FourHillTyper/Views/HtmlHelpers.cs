@@ -25,6 +25,10 @@ public sealed record HealthResponse(
     [property: JsonPropertyName("events")] int Events,
     [property: JsonPropertyName("athletes")] int Athletes);
 
+public sealed record AuthStatusResponse(
+    [property: JsonPropertyName("authenticated")] bool Authenticated,
+    [property: JsonPropertyName("loggedOutToastHtml")] string? LoggedOutToastHtml = null);
+
 public sealed record GoogleServiceAccountJson(
     [property: JsonPropertyName("client_email")] string ClientEmail,
     [property: JsonPropertyName("private_key")] string PrivateKey,
@@ -145,6 +149,7 @@ public sealed class SheetMatrixConverter : JsonConverter<List<List<string>>>
 [JsonSerializable(typeof(List<PickerAthleteDto>))]
 [JsonSerializable(typeof(NationAthletesResponse))]
 [JsonSerializable(typeof(HealthResponse))]
+[JsonSerializable(typeof(AuthStatusResponse))]
 [JsonSerializable(typeof(GoogleServiceAccountJson))]
 [JsonSerializable(typeof(GoogleJwtHeader))]
 [JsonSerializable(typeof(GoogleJwtPayload))]

@@ -141,7 +141,7 @@ public static class CalendarView
                        target="_blank"
                        rel="noopener"
                        class="font-mono text-xs text-slate-500 hover:text-sky-700">
-                      Zawód FIS #{first.FisEventId} ↗
+                      Zawody FIS #{first.FisEventId} ↗
                     </a>
                   </div>
                   <div class="grid grid-cols-1 {gridCols} gap-px bg-slate-200/80">

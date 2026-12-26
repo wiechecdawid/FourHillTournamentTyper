@@ -19,16 +19,12 @@ public static class LayoutView
         if (isHtmxRequest)
         {
             var navOob = RenderTopBar(activeTab, currentUser, latestSync, includeOob: true);
-            var toastOob = string.IsNullOrWhiteSpace(toastMessage)
-                ? ""
-                : RenderToast(toastMessage, toastIsError, includeOob: true);
+            var toastOob = BuildToastContainer(currentUser, activeTab, toastMessage, toastIsError, includeOob: true);
             return $"{mainHtml}\n{navOob}\n{toastOob}";
         }
 
         var fullTitle = $"{H(pageTitle)} — 4HT Typer 2026/27";
-        var toastInitial = string.IsNullOrWhiteSpace(toastMessage)
-            ? """<div id="toast-container" class="fixed bottom-5 right-5 z-50"></div>"""
-            : RenderToast(toastMessage, toastIsError, includeOob: false);
+        var toastInitial = BuildToastContainer(currentUser, activeTab, toastMessage, toastIsError, includeOob: false);
 
         return $$"""
             <!DOCTYPE html>
@@ -56,7 +52,7 @@ public static class LayoutView
               {{toastInitial}}
 
               <footer class="border-t border-slate-200/80 bg-white/80 mt-12">
-                <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+                <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 sm:py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
                   <div class="flex items-center gap-2">
                     <span class="font-semibold text-slate-700">Liga 4HT Typowanie</span>
                     <span>·</span>
@@ -106,6 +102,7 @@ public static class LayoutView
                  href="/auth"
                  hx-get="/auth"
                  hx-target="#main-view"
+                 hx-swap="innerHTML show:window:top"
                  hx-push-url="true"
                  class="btn-primary text-xs px-3.5 py-1.5">
                 Zaloguj się / Dołącz
@@ -170,20 +167,82 @@ public static class LayoutView
             """;
     }
 
-    public static string RenderToast(string message, bool isError, bool includeOob)
+    public static bool ShouldShowLoggedOutToast(UserRecord? currentUser, string activeTab) =>
+        currentUser is null && !string.Equals(activeTab, "auth", StringComparison.OrdinalIgnoreCase);
+
+    public static string RenderLoggedOutToastCard() =>
+        """
+        <div id="toast-logged-out" data-toast-card role="status" aria-live="polite" class="pointer-events-auto w-full rounded-xl bg-slate-900 text-white border-2 border-amber-400 shadow-2xl ring-4 ring-amber-400/25 px-4 py-3.5 flex items-center justify-between gap-3">
+          <a id="toast-login-link"
+             href="/auth"
+             hx-get="/auth"
+             hx-target="#main-view"
+             hx-swap="innerHTML show:window:top"
+             hx-push-url="true"
+             class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-2.5 group">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-7 h-7 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center font-extrabold text-sm shrink-0" aria-hidden="true">!</span>
+              <span class="text-sm sm:text-[15px] font-bold tracking-tight text-white leading-snug">Jesteś wylogowany.</span>
+            </div>
+            <span class="bg-amber-400 group-hover:bg-amber-300 text-slate-950 font-extrabold text-xs sm:text-sm px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 shadow-xs transition-colors shrink-0">
+              <span>Zaloguj się</span>
+              <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" d="M3 10a.75.75 0 0 1 .75-.75h10.638L10.23 5.29a.75.75 0 1 1 1.04-1.08l5.5 5.25a.75.75 0 0 1 0 1.08l-5.5 5.25a.75.75 0 1 1-1.04-1.08l4.158-3.96H3.75A.75.75 0 0 1 3 10Z" clip-rule="evenodd" />
+              </svg>
+            </span>
+          </a>
+          <button type="button"
+                  aria-label="Zamknij powiadomienie"
+                  onclick="this.closest('#toast-logged-out')?.remove()"
+                  class="text-slate-400 hover:text-white p-1 -mr-1 rounded-md hover:bg-slate-800 transition-colors font-bold text-sm shrink-0">
+            ✕
+          </button>
+        </div>
+        """;
+
+    private static string RenderNoticeToastCard(string message, bool isError)
     {
-        var oob = includeOob ? """ hx-swap-oob="true" """ : "";
         var tone = isError
             ? "bg-red-950 text-red-50 border-red-800"
             : "bg-slate-900 text-white border-slate-700";
 
         return $"""
-            <div id="toast-container"{oob} class="fixed bottom-5 right-5 z-50 max-w-sm">
-              <div class="px-4 py-3 rounded-lg border shadow-lg text-xs font-medium flex items-center justify-between gap-3 {tone}">
-                <span>{H(message)}</span>
-                <button type="button" onclick="this.closest('#toast-container').innerHTML=''" class="opacity-70 hover:opacity-100 font-bold">✕</button>
-              </div>
+            <div data-toast-card role="status" aria-live="polite" class="pointer-events-auto w-full sm:w-auto sm:min-w-[16rem] px-4 py-3 rounded-lg border shadow-lg text-xs font-medium flex items-center justify-between gap-3 {tone}">
+              <span>{H(message)}</span>
+              <button type="button" aria-label="Zamknij powiadomienie" onclick="this.closest('[data-toast-card]')?.remove()" class="opacity-70 hover:opacity-100 font-bold shrink-0">✕</button>
             </div>
             """;
     }
+
+    public static string RenderToastContainer(string innerHtml, bool includeOob)
+    {
+        var oob = includeOob ? """ hx-swap-oob="true" """ : "";
+        return $"""
+            <div id="toast-container"{oob} class="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:bottom-5 sm:right-5 z-50 sm:w-full sm:max-w-md pointer-events-none flex flex-col gap-2.5 items-stretch sm:items-end">{innerHtml}</div>
+            """;
+    }
+
+    public static string BuildToastContainer(
+        UserRecord? currentUser,
+        string activeTab,
+        string? toastMessage,
+        bool toastIsError,
+        bool includeOob)
+    {
+        var inner = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(toastMessage))
+        {
+            inner.Append(RenderNoticeToastCard(toastMessage, toastIsError));
+        }
+
+        if (ShouldShowLoggedOutToast(currentUser, activeTab))
+        {
+            inner.Append(RenderLoggedOutToastCard());
+        }
+
+        return RenderToastContainer(inner.ToString(), includeOob);
+    }
+
+    public static string RenderToast(string message, bool isError, bool includeOob) =>
+        RenderToastContainer(RenderNoticeToastCard(message, isError), includeOob);
 }

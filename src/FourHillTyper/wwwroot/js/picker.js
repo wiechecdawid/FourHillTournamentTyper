@@ -453,6 +453,59 @@
     roots.forEach(initPicker);
   }
 
+  let authCheckInFlight = false;
+  let lastAuthCheckAt = 0;
+
+  function isAuthPath() {
+    return window.location.pathname === "/auth" || window.location.pathname.startsWith("/auth/");
+  }
+
+  async function checkAuthOnVisible() {
+    if (authCheckInFlight || Date.now() - lastAuthCheckAt < 2000) return;
+    authCheckInFlight = true;
+    lastAuthCheckAt = Date.now();
+    try {
+      const res = await fetch("/auth/status", {
+        credentials: "same-origin",
+        cache: "no-store"
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data.authenticated) {
+        if (document.getElementById("btn-logout") && !isAuthPath()) {
+          window.location.reload();
+        } else if (!isAuthPath() && !document.getElementById("toast-logged-out") && data.loggedOutToastHtml) {
+          const container = document.getElementById("toast-container");
+          if (container) {
+            container.insertAdjacentHTML("beforeend", data.loggedOutToastHtml);
+            if (window.htmx) window.htmx.process(container);
+          }
+        }
+      } else if (document.getElementById("toast-logged-out") || document.getElementById("nav-auth")) {
+        if (isAuthPath()) {
+          window.location.href = "/";
+        } else {
+          window.location.reload();
+        }
+      }
+    } catch (_) {
+      // Ignore transient network errors when waking from background
+    } finally {
+      authCheckInFlight = false;
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      checkAuthOnVisible();
+    }
+  });
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) {
+      checkAuthOnVisible();
+    }
+  });
+
   document.addEventListener("DOMContentLoaded", () => scanAllPickers(document));
   document.body?.addEventListener("htmx:afterSwap", (e) => scanAllPickers(e.target));
   window.addEventListener("load", () => {

@@ -252,7 +252,14 @@ app.MapPost("/events/{id}/predict", async (HttpContext ctx, SqliteRepository rep
     var user = ResolveCurrentUser(ctx, repo);
     if (user is null)
     {
-        ctx.Response.Redirect("/auth");
+        if (IsHtmx(ctx))
+        {
+            ctx.Response.Headers["HX-Redirect"] = "/auth";
+        }
+        else
+        {
+            ctx.Response.Redirect("/auth");
+        }
         return;
     }
 
@@ -446,6 +453,19 @@ app.MapPost("/auth/logout", (HttpContext ctx, SqliteRepository repo) =>
     return Task.CompletedTask;
 });
 
+app.MapGet("/auth/status", (HttpContext ctx, SqliteRepository repo) =>
+{
+    ctx.Response.Headers.CacheControl = "no-store";
+    ctx.Response.ContentType = "application/json; charset=utf-8";
+
+    var user = ResolveCurrentUser(ctx, repo);
+    var payload = new AuthStatusResponse(
+        Authenticated: user is not null,
+        LoggedOutToastHtml: user is null ? LayoutView.RenderLoggedOutToastCard() : null);
+
+    return ctx.Response.WriteAsync(JsonSerializer.Serialize(payload, AppJsonContext.Default.AuthStatusResponse));
+});
+
 app.MapGet("/athletes/nation/{nation}", async (HttpContext ctx, FisSyncService syncService) =>
 {
     var rawNation = ctx.Request.RouteValues["nation"]?.ToString() ?? "";
@@ -484,9 +504,21 @@ app.MapPost("/fis/sync", async (HttpContext ctx, FisSyncService syncService, Sql
         sheetsBackup.ScheduleExport("manual-fis-sync");
     }
 
+    var currentUrl = ctx.Request.Headers["HX-Current-URL"].ToString();
+    var currentPath = Uri.TryCreate(currentUrl, UriKind.Absolute, out var parsedUri)
+        ? parsedUri.AbsolutePath
+        : currentUrl;
+    var activeTab = currentPath.StartsWith("/auth", StringComparison.OrdinalIgnoreCase)
+        ? "auth"
+        : currentPath.Contains("/leaderboard", StringComparison.OrdinalIgnoreCase)
+            ? "leaderboard"
+            : currentPath.Contains("/rules", StringComparison.OrdinalIgnoreCase)
+                ? "rules"
+                : "calendar";
+
     var user = ResolveCurrentUser(ctx, repo);
-    var toast = LayoutView.RenderToast(msg, isError: !ran, includeOob: false);
-    var navOob = LayoutView.RenderTopBar("calendar", user, repo.GetLatestSyncStatus(), includeOob: true);
+    var toast = LayoutView.BuildToastContainer(user, activeTab, toastMessage: msg, toastIsError: !ran, includeOob: false);
+    var navOob = LayoutView.RenderTopBar(activeTab, user, repo.GetLatestSyncStatus(), includeOob: true);
     await WriteHtmlAsync(ctx, $"{toast}\n{navOob}");
 });
 

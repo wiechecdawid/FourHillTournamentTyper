@@ -121,7 +121,7 @@ public static class EventDetailView
                      target="_blank"
                      rel="noopener"
                      class="btn-secondary px-3 py-1.5 text-xs font-mono">
-                    Zawód FIS #{ev.FisRaceId} ↗
+                    Zawody FIS #{ev.FisRaceId} ↗
                   </a>
                 </div>
               </div>
@@ -157,6 +157,7 @@ public static class EventDetailView
                      href="/auth"
                      hx-get="/auth"
                      hx-target="#main-view"
+                     hx-swap="innerHTML show:window:top"
                      hx-push-url="true"
                      class="btn-primary text-sm px-4 py-2 shrink-0">
                     Zaloguj się / Utwórz konto →
